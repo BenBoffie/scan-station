@@ -8,10 +8,11 @@ no current Mac driver.
 
 On a Mac it is an app in its own window. On Linux it runs in your browser.
 
-**Tested:** Canon DR-C125 on an Apple silicon Mac. On Linux the app is tested automatically
-(Ubuntu, with a stand-in scanner) but not yet with a real scanner. Other SANE scanners should
-work but will probably need their settings adjusted (see [Other scanners](#other-scanners)).
-Reports for other scanners and for Linux are very welcome.
+**Supported scanner:** so far only the Canon DR-C125, tested on an Apple silicon Mac. Scan
+Station looks for scanners that use SANE's `canon_dr` driver, so other Canon DR models that
+driver supports may also work, untested. Other scanners are not picked up yet (see
+[Other scanners](#other-scanners)). On Linux the app is tested automatically (Ubuntu, with a
+stand-in scanner) but not yet with a real scanner. Reports are very welcome.
 
 ## What it does
 
@@ -97,7 +98,8 @@ Settings and documents are kept in `~/.local/share/scan-station/` on Linux.
 
 ## Using it
 
-1. Load pages face down (on the DR-C125) and press **Scan as new document**.
+1. Load the pages into the feeder as normal and press **Scan as new document**. The
+   DR-C125 delivers pages upside down; Scan Station turns them the right way up for you.
 2. For a long document, load the next stack and press **Scan more into document N**. A
    green edge marks where each load starts.
 3. Check the pages. Click one to see it large: arrow keys move, R rotates, X leaves it out,
@@ -144,15 +146,18 @@ changes just that one.
 
 ## Other scanners
 
-Scan Station calls `scanimage` with options from the SANE `canon_dr` backend. For another
-scanner:
+Scan Station only looks for scanners on SANE's `canon_dr` driver, and calls `scanimage` with
+that driver's options, so another scanner is not found even if `scanimage -L` lists it.
+To try one from a checkout:
 
 1. `scanimage -L` should list it. If not, check the
    [SANE supported devices list](http://www.sane-project.org/sane-supported-devices.html).
-2. `scanimage -A` lists the options it accepts. Compare them with `scan_args()` in
-   [`app.py`](app.py); options your backend lacks (such as `--df-thickness`, `--swdeskew`)
-   need removing or replacing.
-3. Scan a page and adjust `rotate_degrees`, `background.grey` (scan with nothing past the
+2. Start the app with `SCANSTATION_DEVICE` set to the device name that `scanimage -L` shows,
+   for example `SCANSTATION_DEVICE='fujitsu:fi-6130dj:12345' ./scan-station`.
+3. `scanimage -d <device> -A` lists the options your scanner accepts. Compare them with
+   `scan_args()` in [`app.py`](app.py): options it lacks (such as `--df-thickness`,
+   `--swdeskew`, `--swcrop`) need removing, and its source names (for duplex) may differ.
+4. Scan a page and adjust `rotate_degrees`, `background.grey` (scan with nothing past the
    paper and measure the background) and `colour.correction` (turn it off first: the curves
    are fitted to the DR-C125).
 
@@ -209,5 +214,12 @@ printable A4 page with rulers, for checking edges and margins on a real scanner.
 
 ## Licence
 
-[MIT](LICENSE). Scan Station runs SANE's `scanimage` as a separate program and does not
-include SANE.
+[MIT](LICENSE).
+
+Scan Station runs SANE's `scanimage` as a separate program and does not include SANE, which
+you install yourself (SANE is GPL-licensed).
+
+The Mac app bundles Python and the libraries it uses, all under open-source licences
+(mostly MIT, BSD and Apache; certifi and pikepdf are MPL-2.0; img2pdf is LGPL-3.0). Their
+licence texts are in `Scan Station.app/Contents/Resources/THIRD_PARTY_LICENSES.txt`,
+generated at build time by [`tools/third_party_licences.py`](tools/third_party_licences.py).
