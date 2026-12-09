@@ -23,6 +23,8 @@ jobs:
           pip install -r requirements-web.txt
       - name: Smoke test (token from the environment)
         run: python tools/smoke_test.py
+      - name: Data goes in ~/.local/share on Linux
+        run: python -c "import app, pathlib; assert app.DATA == pathlib.Path.home() / '.local/share/scan-station', app.DATA"
       - name: Smoke test (token in a throwaway GNOME keyring)
         run: |
           dbus-run-session -- sh -c '

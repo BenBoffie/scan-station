@@ -29,8 +29,11 @@ import sys
 
 # Inside the packaged app, bundled files are unpacked to sys._MEIPASS.
 HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
-DATA = Path(os.environ.get(
-    "SCANSTATION_DATA", Path.home() / "Library/Application Support/scan-station"))
+if sys.platform == "darwin":
+    _DEFAULT_DATA = Path.home() / "Library/Application Support/scan-station"
+else:  # the usual place for app data on Linux
+    _DEFAULT_DATA = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "scan-station"
+DATA = Path(os.environ.get("SCANSTATION_DATA", _DEFAULT_DATA))
 DRAFT = DATA / "draft"
 OUTBOX = DATA / "outbox"      # PDFs sent to Paperless, kept until Paperless confirms them
 STATE_FILE = DRAFT / "state.json"

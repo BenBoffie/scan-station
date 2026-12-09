@@ -1,14 +1,17 @@
 # Scan Station
 
-A free Mac app for scanning paper into [Paperless-ngx](https://docs.paperless-ngx.com/).
-Load a stack into a document scanner, check the pages, fix anything odd, and send each
-document to Paperless as one PDF. No vendor scanning software: it drives the scanner through
-[SANE](http://www.sane-project.org/), which supports many scanners that have no current Mac
-driver.
+Free software for scanning paper into [Paperless-ngx](https://docs.paperless-ngx.com/), on
+macOS and Linux. Load a stack into a document scanner, check the pages, fix anything odd, and
+send each document to Paperless as one PDF. No vendor scanning software: it drives the
+scanner through [SANE](http://www.sane-project.org/), which supports many scanners that have
+no current Mac driver.
 
-**Tested scanner:** Canon DR-C125, on an Apple silicon Mac. Other SANE scanners should work
-but will probably need their settings adjusted (see [Other scanners](#other-scanners)).
-Reports and settings for other models are very welcome.
+On a Mac it is an app in its own window. On Linux it runs in your browser.
+
+**Tested:** Canon DR-C125 on an Apple silicon Mac. On Linux the app is tested automatically
+(Ubuntu, with a stand-in scanner) but not yet with a real scanner. Other SANE scanners should
+work but will probably need their settings adjusted (see [Other scanners](#other-scanners)).
+Reports for other scanners and for Linux are very welcome.
 
 ## What it does
 
@@ -23,11 +26,12 @@ Reports and settings for other models are very welcome.
   from your Paperless lists. Left blank, Paperless's own matching fills them in.
 - Uploads through the Paperless API and follows each upload until Paperless has filed it,
   with a link to the new document.
-- Keeps everything on your Mac until Paperless confirms it, so a failed upload loses nothing.
+- Keeps everything on your computer until Paperless confirms it, so a failed upload loses
+  nothing.
 
 Paperless does the text recognition; Scan Station sends the page images in a PDF.
 
-## Install
+## Install on a Mac
 
 1. Install SANE with [Homebrew](https://brew.sh):
 
@@ -50,6 +54,46 @@ Paperless does the text recognition; Scan Station sends the page images in a PDF
    `https://paperless.example.com`) and an API token (in Paperless: your name at the top
    right, **My Profile**, then the token's copy button), and press **Test connection**.
    The token is kept in the macOS Keychain, never in a file.
+
+## Install on Linux
+
+1. Install SANE, Python and the keyring tool. On Debian or Ubuntu:
+
+   ```bash
+   sudo apt install sane-utils python3-venv libsecret-tools git
+   ```
+
+   (Fedora: `sudo dnf install sane-backends python3 libsecret git`. Arch:
+   `sudo pacman -S sane python libsecret git`.)
+
+2. Check SANE can see the scanner as your own user, not with `sudo`:
+
+   ```bash
+   scanimage -L
+   ```
+
+   If it only shows up with `sudo`, add yourself to the `scanner` group (Debian, Ubuntu)
+   and log out and in again: `sudo usermod -aG scanner $USER`. Other distributions use udev
+   rules from their SANE package; see the
+   [SANE troubleshooting notes](http://www.sane-project.org/README.linux.html).
+
+3. Get Scan Station and start it:
+
+   ```bash
+   git clone https://github.com/BenBoffie/scan-station.git
+   cd scan-station
+   ./scan-station
+   ```
+
+   The first start sets up its Python environment, then opens http://127.0.0.1:8765 in your
+   browser. Only this computer can reach it. Leave the terminal open while you scan.
+
+4. **Settings** opens on first run, as on the Mac. The token is kept in your desktop's
+   keyring (GNOME Keyring or KWallet, through `secret-tool`), never in a file. On a machine
+   with no keyring, set the token in the environment instead:
+   `SCANSTATION_TOKEN=your-token ./scan-station`.
+
+Settings and documents are kept in `~/.local/share/scan-station/` on Linux.
 
 ## Using it
 
@@ -77,7 +121,7 @@ names the file after the correspondent and document type (for example "Acme Invo
 double-feed detection, colour correction, colour strength, brightness, the blank-page
 threshold and PDF quality. Changes apply to the next scan.
 
-They are saved in `~/Library/Application Support/scan-station/config.json`, as only the
+They are saved in `config.json` in the data folder (see [Where files go](#where-files-go)), as only the
 values that differ from the built-in [`config.json`](config.json). Any key below can also be
 set there by hand; nested settings merge key by key, so `{"colour": {"saturation": 0.9}}`
 changes just that one.
@@ -116,7 +160,7 @@ If you get a scanner working, please open an issue or pull request with what you
 
 ## Where files go
 
-`~/Library/Application Support/scan-station/`
+`~/Library/Application Support/scan-station/` on a Mac, `~/.local/share/scan-station/` on Linux
 
 - `config.json`: your settings.
 - `draft/`: documents being worked on (full-resolution PNGs) and the queue in `state.json`.
@@ -135,13 +179,14 @@ If you get a scanner working, please open an issue or pull request with what you
 
 ## Building from source
 
-Tested with Python 3.14. Needs Homebrew's `sane-backends`.
+Tested with Python 3.12 and 3.14. Needs SANE (`brew install sane-backends` on a Mac).
 
 ```bash
 git clone https://github.com/BenBoffie/scan-station.git
 cd scan-station
 ./scan-station            # browser version at http://127.0.0.1:8765; creates .venv first
-packaging/build.sh        # builds dist/Scan Station.app (pywebview window, PyInstaller)
+.venv/bin/pip install -r requirements.txt   # Mac only: adds pywebview and PyInstaller
+packaging/build.sh        # Mac only: builds dist/Scan Station.app
 ```
 
 The app and the browser version share the data folder, and only one runs at a time.
@@ -154,6 +199,9 @@ test pages. With the project's environment active (`source .venv/bin/activate`):
 ```bash
 SCANSTATION_SCANIMAGE=tools/fake_scanimage.py SCANSTATION_DATA=/tmp/scan-test SCANSTATION_PORT=8766 python app.py
 ```
+
+[`tools/smoke_test.py`](tools/smoke_test.py) runs the whole app end to end against the
+stand-in scanner and a stand-in Paperless; GitHub runs it on Linux and macOS for every push.
 
 `SCANSTATION_DATA` keeps test documents apart from real ones, and `SCANSTATION_PORT` runs a
 test copy beside the real one. [`tools/make_test_page.py`](tools/make_test_page.py) makes a
