@@ -15,4 +15,12 @@ mkdir -p build
   --add-data "$(pwd)/LICENSE:." \
   --distpath dist --workpath build --specpath build \
   desktop.py
-echo "Built: $(pwd)/dist/Scan Station.app"
+# Version from the VERSION file, so About Scan Station shows it; then sign again after the change.
+VERSION="$(tr -d '[:space:]' < VERSION)"
+PLIST="dist/Scan Station.app/Contents/Info.plist"
+for KEY in CFBundleShortVersionString CFBundleVersion; do
+  /usr/libexec/PlistBuddy -c "Delete :$KEY" "$PLIST" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :$KEY string $VERSION" "$PLIST"
+done
+codesign --force --deep --sign - "dist/Scan Station.app"
+echo "Built: $(pwd)/dist/Scan Station.app (version $VERSION)"
