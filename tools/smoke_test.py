@@ -143,6 +143,11 @@ def main():
     check(post(f"/api/pages/{page['id']}/rotate", {"degrees": 90}).status_code == 200, "rotate cropped page")
     check(post(f"/api/pages/{page['id']}/crop", {"box": None}).status_code == 200, "undo crop")
 
+    first = get("/api/state")["docs"][0]
+    check(post(f"/api/docs/{first['id']}/meta", {"title": "x", "created": "30/11/2026"}).status_code == 400,
+          "a date that isn't a date refused")
+    check(post(f"/api/docs/{first['id']}/meta", {"title": "Rates notice", "created": "2026-11-30"}).status_code == 200,
+          "title and date set")
     check(post("/api/send-all").status_code == 200, "upload all")
     for _ in range(120):
         docs = get("/api/state")["docs"]
@@ -153,6 +158,11 @@ def main():
     check(all(doc["document_url"].endswith("/documents/7/details") for doc in docs), "links to the new documents")
     check(len(FakePaperless.uploads) == 2 and all(b"%PDF" in u for u in FakePaperless.uploads), "two PDFs uploaded")
     check(not any((data / "outbox").iterdir()), "outbox emptied after success")
+    sent_first, sent_second = FakePaperless.uploads
+    check(b'name="created"\r\n\r\n2026-11-30' in sent_first and b'name="title"\r\n\r\nRates notice' in sent_first,
+          "the date and title set are sent")
+    check(b'name="created"' not in sent_second and b'name="title"' not in sent_second,
+          "with no date or title set, none is sent, so Paperless decides")
 
     # ---- other scanners: found, marked untested, and sent only options they accept
     def scan(source):

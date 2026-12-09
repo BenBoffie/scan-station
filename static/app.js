@@ -195,6 +195,7 @@ function renderDetails(doc) {
   if (shownDocId !== doc.id) {  // only overwrite the form when switching documents
     shownDocId = doc.id;
     $("title").value = doc.meta.title || "";
+    $("created").value = doc.meta.created || "";
     $("correspondent").value = doc.meta.correspondent || "";
     $("document_type").value = doc.meta.document_type || "";
     $("tagfilter").value = "";
@@ -469,6 +470,7 @@ $("discard").addEventListener("click", async () => {
 function readMeta() {
   return {
     title: $("title").value,
+    created: $("created").value,
     correspondent: $("correspondent").value || null,
     document_type: $("document_type").value || null,
     tags: [...document.querySelectorAll(".tag[aria-pressed=true]")].map((b) => Number(b.dataset.id))
@@ -504,6 +506,7 @@ async function flushMeta() {
 }
 
 $("title").addEventListener("input", saveMetaSoon);
+$("created").addEventListener("change", flushMeta);
 $("correspondent").addEventListener("change", flushMeta);
 $("document_type").addEventListener("change", flushMeta);
 

@@ -10,6 +10,7 @@ or sent to the browser.
 
 import hashlib
 import hmac
+import datetime
 import io
 import json
 import os
@@ -136,7 +137,8 @@ lock = threading.RLock()
 # status: draft -> queued -> uploading -> processing -> done | failed
 # Only drafts (and failed ones, which go back to draft) can be edited.
 
-EMPTY_META = {"title": "", "correspondent": None, "document_type": None, "tags": []}
+# A blank title or date is left to Paperless: it reads the date from the document's text.
+EMPTY_META = {"title": "", "created": "", "correspondent": None, "document_type": None, "tags": []}
 
 
 def new_doc():
@@ -1048,6 +1050,8 @@ def upload(doc):
     data = []
     if title:
         data.append(("title", title))
+    if meta.get("created"):  # a date only, so no time zone can move it to another day
+        data.append(("created", meta["created"]))
     for key in ("correspondent", "document_type"):
         if meta.get(key):
             data.append((key, str(int(meta[key]))))
@@ -1439,11 +1443,18 @@ def select_doc(doc_id):
 @app.post("/api/docs/<doc_id>/meta")
 def set_meta(doc_id):
     body = request.get_json()
+    created = str(body.get("created") or "").strip()
+    if created:
+        try:
+            datetime.date.fromisoformat(created)
+        except ValueError:
+            return jsonify({"error": "The date should look like 2026-12-10"}), 400
     with lock:
         doc = find_doc(doc_id)
         editable(doc)
         doc["meta"] = {
             "title": str(body.get("title") or "")[:200],
+            "created": created,
             "correspondent": int(body["correspondent"]) if body.get("correspondent") else None,
             "document_type": int(body["document_type"]) if body.get("document_type") else None,
             "tags": [int(t) for t in body.get("tags") or []],
