@@ -235,7 +235,9 @@ Your settings and documents are kept in `~/.local/share/scan-station/`. To updat
 ### Photos instead of the scanner
 
 For a single page, it's often quicker to take a photo. Press **Photo as new document** and
-your phone opens its camera (on a computer, you pick a picture instead). **Add a photo to
+your phone offers to take a photo or pick one from your photo library (on a computer, you
+pick a picture file). On a phone you can choose several at once from the library, and they
+go into one document. **Add a photo to
 document N** adds another page to the same document.
 
 For the best result, lay the page flat on something darker than the paper, like a table or
