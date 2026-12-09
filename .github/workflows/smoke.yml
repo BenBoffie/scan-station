@@ -1,0 +1,49 @@
+name: Smoke test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libsecret-tools gnome-keyring dbus-x11
+          pip install -r requirements-web.txt
+      - name: Smoke test (token from the environment)
+        run: python tools/smoke_test.py
+      - name: Smoke test (token in a throwaway GNOME keyring)
+        run: |
+          dbus-run-session -- sh -c '
+            printf "smoke" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            SMOKE_KEYRING=1 python tools/smoke_test.py'
+      - name: Launcher starts the browser version from a fresh checkout
+        run: |
+          sh -n scan-station
+          SCANSTATION_DATA=$RUNNER_TEMP/launch SCANSTATION_PORT=8799 ./scan-station > launch.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf -H "Host: 127.0.0.1:8799" http://127.0.0.1:8799/api/state && exit 0
+            sleep 2
+          done
+          cat launch.log; exit 1
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: pip install -r requirements-web.txt
+      - run: python tools/smoke_test.py

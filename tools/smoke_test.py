@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""End-to-end check with a stand-in scanner and a stand-in Paperless. No hardware or network.
+
+Run from the repository root with the project's Python:  python tools/smoke_test.py
+Set SMOKE_KEYRING=1 to also save and read a token in the real secret store (the Linux CI job
+does this inside a throwaway keyring; it uses its own service name, so it never touches a
+real token, but on a Mac it writes a test item to your Keychain).
+"""
+
+import json
+import os
+import socket
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TOKEN = "smoketesttoken0123456789abcdef"
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class FakePaperless(BaseHTTPRequestHandler):
+    """Just enough of the Paperless API, answering in the newer (lowercase) task format."""
+    uploads = []
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, body, status=200):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def authorised(self):
+        if self.headers.get("Authorization") != f"Token {TOKEN}":
+            self.reply({"detail": "Invalid token."}, 401)
+            return False
+        return True
+
+    def do_GET(self):
+        if not self.authorised():
+            return
+        path = self.path.split("?")[0]
+        if path == "/api/ui_settings/":
+            self.reply({"user": {"username": "smoke"}})
+        elif path in ("/api/tags/", "/api/correspondents/", "/api/document_types/"):
+            self.reply({"count": 1, "next": None, "results": [{"id": 3, "name": "Acme"}]})
+        elif path == "/api/tasks/":
+            self.reply({"count": 1, "next": None, "results": [
+                {"status": "success", "related_document_ids": [7], "result_data": {"document_id": 7}}]})
+        else:
+            self.reply({"detail": "Not found."}, 404)
+
+    def do_POST(self):
+        if not self.authorised():
+            return
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        FakePaperless.uploads.append(body)
+        self.reply("6a2f0c1e-0000-4000-8000-000000000001")
+
+
+def check(condition, what):
+    print(("ok   " if condition else "FAIL ") + what)
+    if not condition:
+        sys.exit(1)
+
+
+def main():
+    data = Path(tempfile.mkdtemp(prefix="scan-station-smoke-"))
+    paperless_port = free_port()
+    server = ThreadingHTTPServer(("127.0.0.1", paperless_port), FakePaperless)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    (data / "config.json").write_text(json.dumps({
+        "paperless_url": f"http://127.0.0.1:{paperless_port}",
+        "keychain_service": "scan-station-smoke-test"}))
+
+    port = free_port()
+    os.environ.update(SCANSTATION_DATA=str(data), SCANSTATION_PORT=str(port),
+                      SCANSTATION_SCANIMAGE=str(ROOT / "tools" / "fake_scanimage.py"),
+                      FAKE_KINDS="text,oneline,blank,blank,text,blank")
+    keyring = os.environ.get("SMOKE_KEYRING") == "1"
+    if not keyring:
+        os.environ["SCANSTATION_TOKEN"] = TOKEN
+    # The stand-in scanner runs with whichever python3 is first on PATH: make it this one.
+    os.environ["PATH"] = str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"]
+    sys.path.insert(0, str(ROOT))
+    import app
+
+    client = app.app.test_client()
+    base = f"http://127.0.0.1:{port}"  # the app only answers requests addressed to itself
+    get = lambda path: client.get(path, base_url=base).get_json()
+    post = lambda path, body=None: client.post(path, json=body or {}, base_url=base)
+
+    print(f"platform {sys.platform}, secret store: {app.TOKEN_STORE}")
+    check(get("/api/scanner")["found"], "stand-in scanner found")
+
+    if keyring:
+        check(not app.token_saved(), "no token before saving")
+        r = post("/api/settings/token", {"token": TOKEN})
+        check(r.status_code == 200 and r.get_json()["token_saved"], "token saved in the secret store")
+        check(app.token() == TOKEN, "token read back from the secret store")
+    else:
+        check(get("/api/settings")["token_from_env"], "token from SCANSTATION_TOKEN")
+    check(post("/api/settings/test").get_json()["ok"], "connection test passes")
+
+    r = post("/api/settings", {"values": {"colour.saturation": 0.9}})
+    check(r.status_code == 200 and json.loads((data / "config.json").read_text())["colour"]["saturation"] == 0.9,
+          "setting saved to the settings file")
+
+    d = app.CONFIG["defaults"]
+    r = post("/api/scan", {"source": d["source"], "mode": d["mode"], "resolution": d["resolution"],
+                           "paper": d["paper"], "split": -1, "into": "new"})
+    check(r.status_code == 200, "scan started")
+    for _ in range(240):
+        state = get("/api/state")
+        if not state["scan"]["running"]:
+            break
+        time.sleep(0.5)
+    check(not state["scan"]["error"], f"scan finished: {state['scan']['message']}")
+    docs = state["docs"]
+    check(len(docs) == 2, "pile split at the blank sheet into 2 documents")
+    check("separator" in state["scan"]["message"], "blank separator sheet removed")
+
+    page = docs[0]["pages"][0]
+    w = page["size"][0]
+    check(post(f"/api/pages/{page['id']}/crop", {"box": [0.1, 0.1, 0.6, 0.6]}).status_code == 200, "crop")
+    page = get("/api/state")["docs"][0]["pages"][0]
+    check(abs(page["size"][0] - round(w * 0.5)) <= 1, "cropped to half the width")
+    check(post(f"/api/pages/{page['id']}/rotate", {"degrees": 90}).status_code == 200, "rotate cropped page")
+    check(post(f"/api/pages/{page['id']}/crop", {"box": None}).status_code == 200, "undo crop")
+
+    check(post("/api/send-all").status_code == 200, "upload all")
+    for _ in range(120):
+        docs = get("/api/state")["docs"]
+        if all(doc["status"] in ("done", "rejected", "failed") for doc in docs):
+            break
+        time.sleep(0.5)
+    check(all(doc["status"] == "done" for doc in docs), f"both documents filed: {[d['message'] for d in docs]}")
+    check(all(doc["document_url"].endswith("/documents/7/details") for doc in docs), "links to the new documents")
+    check(len(FakePaperless.uploads) == 2 and all(b"%PDF" in u for u in FakePaperless.uploads), "two PDFs uploaded")
+    check(not any((data / "outbox").iterdir()), "outbox emptied after success")
+    server.shutdown()
+    print("PASS")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,15 +1,28 @@
-#!/bin/zsh
-# Start Scan Station and open it in the browser. Creates the Python environment on first run.
+#!/bin/sh
+# Start Scan Station in the browser (macOS or Linux). Creates the Python environment on first run.
 set -e
-cd "${0:A:h}"
-if [[ ! -x .venv/bin/python ]]; then
+cd "$(dirname "$0")"
+
+if [ ! -x .venv/bin/python ]; then
   python3 -m venv .venv
-  .venv/bin/pip install -q -r requirements.txt
+  .venv/bin/pip install -q -r requirements-web.txt
 fi
-PORT=$(.venv/bin/python -c 'import json; print(json.load(open("config.json"))["port"])')
-if curl -s -o /dev/null "http://127.0.0.1:$PORT/api/state"; then
-  open "http://127.0.0.1:$PORT/"
+
+PORT=${SCANSTATION_PORT:-$(.venv/bin/python -c 'import json; print(json.load(open("config.json"))["port"])')}
+URL="http://127.0.0.1:$PORT/"
+
+open_browser() {
+  if [ "$(uname)" = Darwin ]; then open "$URL"
+  elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$URL" >/dev/null 2>&1 &
+  else echo "Open $URL in your browser."
+  fi
+}
+
+# Already running: just show it.
+if .venv/bin/python -c "import urllib.request; urllib.request.urlopen('${URL}api/state', timeout=1)" 2>/dev/null; then
+  open_browser
   exit 0
 fi
-( sleep 1.5; open "http://127.0.0.1:$PORT/" ) &
+
+( sleep 1.5; open_browser ) &
 exec .venv/bin/python app.py

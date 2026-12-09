@@ -628,7 +628,9 @@ function fillSettings(s) {
     if (f.type === "range") showRange(f);
   }
   $("s-token").value = "";
-  $("s-token-state").textContent = s.token_saved ? "A token is saved in the Keychain." : "No token saved yet.";
+  $("s-store").textContent = s.token_store;
+  $("s-token-state").textContent = s.token_from_env ? "Using the token from SCANSTATION_TOKEN."
+    : s.token_saved ? `A token is saved in the ${s.token_store}.` : "No token saved yet.";
   $("s-token-state").className = "hint " + (s.token_saved ? "ok" : "bad");
 }
 

@@ -1,10 +1,11 @@
-"""Scan Station: scan on the Canon DR-C125 with SANE, review the pages, send PDFs to Paperless.
+"""Scan Station: scan with SANE (tested on the Canon DR-C125), review the pages, send PDFs to Paperless.
 
 Pages are scanned into a queue of documents. Each document has its own Paperless details and
 becomes one PDF. Documents can be sent one at a time or all together.
 
-Runs on this Mac only (bound to 127.0.0.1). The Paperless API token is read from the macOS
-Keychain on each upload and is never written to disk or sent to the browser.
+Runs on macOS and Linux, reachable from this computer only (bound to 127.0.0.1). The Paperless
+API token is read from the system's secret store on each upload and is never written to disk
+or sent to the browser.
 """
 
 import io
@@ -61,7 +62,7 @@ def find_scanimage():
     """Apps opened from Finder do not get Homebrew on their PATH, so look for it."""
     if os.environ.get("SCANSTATION_SCANIMAGE"):
         return os.environ["SCANSTATION_SCANIMAGE"]
-    for path in ("/opt/homebrew/bin/scanimage", "/usr/local/bin/scanimage"):
+    for path in ("/opt/homebrew/bin/scanimage", "/usr/local/bin/scanimage", "/usr/bin/scanimage"):
         if os.path.exists(path):
             return path
     return shutil.which("scanimage") or "scanimage"
@@ -558,35 +559,74 @@ def run_scan(settings):
 
 # ---------------------------------------------------------------- Paperless
 
+# The token lives in the system's secret store: the macOS Keychain through /usr/bin/security,
+# or on Linux the Secret Service (GNOME Keyring, KWallet) through secret-tool. It reaches each
+# tool on standard input, so it never shows in the process list, and is never written to a file.
+# SCANSTATION_TOKEN overrides both, for machines with no secret store (and for tests).
+
+MAC = sys.platform == "darwin"
+TOKEN_STORE = "macOS Keychain" if MAC else "system keyring"
+
+
+def _secret_tool(*args, **kwargs):
+    try:
+        return subprocess.run(["secret-tool", *args], capture_output=True, text=True, **kwargs)
+    except FileNotFoundError:
+        raise RuntimeError("secret-tool is not installed. Install libsecret-tools (Debian, Ubuntu) "
+                           "or libsecret (Fedora, Arch), or set SCANSTATION_TOKEN.")
+
+
+def _secret_keys():
+    return ["service", CONFIG["keychain_service"], "account", CONFIG["keychain_account"]]
+
+
 def token_saved():
-    """True if the Keychain has a token (reads the item's attributes, not the secret)."""
-    out = subprocess.run(
-        ["/usr/bin/security", "find-generic-password", "-s", CONFIG["keychain_service"],
-         "-a", CONFIG["keychain_account"]], capture_output=True)
-    return out.returncode == 0
+    """True if a token is saved (on the Mac, reads the item's attributes, not the secret)."""
+    if os.environ.get("SCANSTATION_TOKEN"):
+        return True
+    if MAC:
+        out = subprocess.run(
+            ["/usr/bin/security", "find-generic-password", "-s", CONFIG["keychain_service"],
+             "-a", CONFIG["keychain_account"]], capture_output=True)
+        return out.returncode == 0
+    try:
+        out = _secret_tool("lookup", *_secret_keys())
+    except RuntimeError:
+        return False
+    return out.returncode == 0 and bool(out.stdout.strip())
 
 
 def save_token(value):
-    """Store the token with /usr/bin/security, given on stdin so it never shows in `ps`.
+    """Store the token in the system's secret store.
 
-    Saving through the security tool (not the app) keeps it the item's trusted reader,
-    so reading the token for an upload never asks for permission, even after a rebuild.
+    On the Mac, saving through the security tool (not the app) keeps it the item's trusted
+    reader, so reading the token for an upload never asks for permission, even after a rebuild.
     """
     if not re.fullmatch(r"[A-Za-z0-9]{20,200}", value):
         raise ValueError("That does not look like a Paperless token (letters and digits only)")
-    command = (f"add-generic-password -U -s {CONFIG['keychain_service']} "
-               f"-a {CONFIG['keychain_account']} -l 'Paperless token (Scan Station)' -w {value}\n")
-    out = subprocess.run(["/usr/bin/security", "-i"], input=command, capture_output=True, text=True)
+    if MAC:
+        command = (f"add-generic-password -U -s {CONFIG['keychain_service']} "
+                   f"-a {CONFIG['keychain_account']} -l 'Paperless token (Scan Station)' -w {value}\n")
+        out = subprocess.run(["/usr/bin/security", "-i"], input=command, capture_output=True, text=True)
+    else:
+        out = _secret_tool("store", "--label=Paperless token (Scan Station)", *_secret_keys(),
+                           input=value)
     if out.returncode != 0 or not token_saved():
-        raise RuntimeError("The Keychain did not save the token")
+        raise RuntimeError(f"The {TOKEN_STORE} did not save the token"
+                           + (f": {out.stderr.strip()}" if out.stderr.strip() else ""))
 
 
 def token():
-    out = subprocess.run(
-        ["/usr/bin/security", "find-generic-password", "-s", CONFIG["keychain_service"],
-         "-a", CONFIG["keychain_account"], "-w"],
-        capture_output=True, text=True)
-    if out.returncode != 0:
+    if os.environ.get("SCANSTATION_TOKEN"):
+        return os.environ["SCANSTATION_TOKEN"].strip()
+    if MAC:
+        out = subprocess.run(
+            ["/usr/bin/security", "find-generic-password", "-s", CONFIG["keychain_service"],
+             "-a", CONFIG["keychain_account"], "-w"],
+            capture_output=True, text=True)
+    else:
+        out = _secret_tool("lookup", *_secret_keys())
+    if out.returncode != 0 or not out.stdout.strip():
         raise RuntimeError("No Paperless token saved. Add one in Settings.")
     return out.stdout.strip()
 
@@ -1216,7 +1256,8 @@ def write_overrides(overrides):
 @app.get("/api/settings")
 def get_settings():
     return jsonify({"values": settings_values(CONFIG), "defaults": settings_values(BUILT_IN),
-                    "token_saved": token_saved()})
+                    "token_saved": token_saved(), "token_store": TOKEN_STORE,
+                    "token_from_env": bool(os.environ.get("SCANSTATION_TOKEN"))})
 
 
 @app.post("/api/settings")
