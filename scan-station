@@ -1,0 +1,15 @@
+#!/bin/zsh
+# Start Scan Station and open it in the browser. Creates the Python environment on first run.
+set -e
+cd "${0:A:h}"
+if [[ ! -x .venv/bin/python ]]; then
+  python3 -m venv .venv
+  .venv/bin/pip install -q -r requirements.txt
+fi
+PORT=$(.venv/bin/python -c 'import json; print(json.load(open("config.json"))["port"])')
+if curl -s -o /dev/null "http://127.0.0.1:$PORT/api/state"; then
+  open "http://127.0.0.1:$PORT/"
+  exit 0
+fi
+( sleep 1.5; open "http://127.0.0.1:$PORT/" ) &
+exec .venv/bin/python app.py

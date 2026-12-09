@@ -1,0 +1,1330 @@
+"""Scan Station: scan on the Canon DR-C125 with SANE, review the pages, send PDFs to Paperless.
+
+Pages are scanned into a queue of documents. Each document has its own Paperless details and
+becomes one PDF. Documents can be sent one at a time or all together.
+
+Runs on this Mac only (bound to 127.0.0.1). The Paperless API token is read from the macOS
+Keychain on each upload and is never written to disk or sent to the browser.
+"""
+
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import img2pdf
+import requests
+from flask import Flask, abort, jsonify, request, send_file, send_from_directory
+from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+
+import sys
+
+# Inside the packaged app, bundled files are unpacked to sys._MEIPASS.
+HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+DATA = Path(os.environ.get(
+    "SCANSTATION_DATA", Path.home() / "Library/Application Support/scan-station"))
+DRAFT = DATA / "draft"
+OUTBOX = DATA / "outbox"      # PDFs sent to Paperless, kept until Paperless confirms them
+STATE_FILE = DRAFT / "state.json"
+
+
+def load_config():
+    """Built-in config.json, then any keys in DATA/config.json on top.
+
+    The override file lets settings change without rebuilding the app. A nested setting
+    (colour, blank_page, ...) is merged key by key, so an override can change one value.
+    """
+    config = json.loads((HERE / "config.json").read_text())
+    user = DATA / "config.json"
+    if user.exists():
+        for key, value in json.loads(user.read_text()).items():
+            if isinstance(value, dict) and isinstance(config.get(key), dict):
+                config[key] = {**config[key], **value}
+            else:
+                config[key] = value
+    return config
+
+
+BUILT_IN = json.loads((HERE / "config.json").read_text())
+CONFIG = load_config()
+CONFIG["port"] = int(os.environ.get("SCANSTATION_PORT", CONFIG["port"]))
+
+
+def find_scanimage():
+    """Apps opened from Finder do not get Homebrew on their PATH, so look for it."""
+    if os.environ.get("SCANSTATION_SCANIMAGE"):
+        return os.environ["SCANSTATION_SCANIMAGE"]
+    for path in ("/opt/homebrew/bin/scanimage", "/usr/local/bin/scanimage"):
+        if os.path.exists(path):
+            return path
+    return shutil.which("scanimage") or "scanimage"
+
+
+SCANIMAGE = find_scanimage()
+
+# Paper presets in millimetres (width, length). Scans always run the scanner's full length;
+# the preset's width centres the page and the app trims the length.
+PAPER = {
+    "A4": (210.0, 297.0),
+    "A5": (148.0, 210.0),
+    "Letter": (215.9, 279.4),
+    "Legal": (215.9, 355.6),
+    "Long / receipt": (215.87, 355.6),
+}
+MAX_LENGTH = 355.6
+SOURCES = ["ADF Duplex", "ADF Front"]
+MODES = ["Color", "Gray", "Lineart"]
+RESOLUTIONS = [150, 200, 300, 400, 600]
+SPLITS = [0, -1, 1, 2, 3, 4]  # 0: whole load as one; -1: split at blank sheets; N: sheets each
+
+THUMB_WIDTH = 260
+PREVIEW_LONG_SIDE = 1600
+TASK_TIMEOUT = 15 * 60
+
+app = Flask(__name__, static_folder=str(HERE / "static"), static_url_path="/static")
+lock = threading.RLock()
+
+# ---------------------------------------------------------------- queue state
+#
+# state = {"docs": [doc, ...], "current": doc id, "batches": n, "next_number": n}
+# doc   = {"id", "number", "pages": [page, ...], "meta": {...}, "status", "message",
+#          "task_id", "document_url", "pdf", "uploaded_at"}
+# status: draft -> queued -> uploading -> processing -> done | failed
+# Only drafts (and failed ones, which go back to draft) can be edited.
+
+EMPTY_META = {"title": "", "correspondent": None, "document_type": None, "tags": []}
+
+
+def new_doc():
+    state["next_number"] += 1
+    return {"id": uuid.uuid4().hex, "number": state["next_number"], "pages": [],
+            "meta": dict(EMPTY_META, tags=[]), "status": "draft", "message": "",
+            "task_id": None, "document_url": None, "pdf": None}
+
+
+def load_state():
+    if not STATE_FILE.exists():
+        return {"docs": [], "current": None, "batches": 0, "next_number": 0}
+    data = json.loads(STATE_FILE.read_text())
+    if "docs" not in data:  # first version kept one list of pages
+        doc = {"id": uuid.uuid4().hex, "number": 1, "pages": data.get("pages", []),
+               "meta": dict(EMPTY_META, tags=[]), "status": "draft", "message": "",
+               "task_id": None, "document_url": None, "pdf": None}
+        data = {"docs": [doc] if doc["pages"] else [], "current": doc["id"] if doc["pages"] else None,
+                "batches": data.get("batches", 0), "next_number": 1 if doc["pages"] else 0}
+    for doc in data["docs"]:  # an upload cut off by a restart goes back to draft
+        if doc["status"] in ("queued", "uploading"):
+            doc["status"], doc["message"] = "draft", "Upload was interrupted. Send it again."
+    return data
+
+
+def save_state():
+    DRAFT.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=1))
+    tmp.replace(STATE_FILE)
+
+
+state = load_state()
+scan_status = {"running": False, "pages": 0, "message": "", "error": ""}
+
+
+def page_dir(page_id):
+    if not re.fullmatch(r"[0-9a-f]{32}", page_id):
+        abort(404)
+    return DRAFT / page_id
+
+
+def find_doc(doc_id):
+    for doc in state["docs"]:
+        if doc["id"] == doc_id:
+            return doc
+    abort(404)
+
+
+def find_page(page_id):
+    for doc in state["docs"]:
+        for page in doc["pages"]:
+            if page["id"] == page_id:
+                return doc, page
+    abort(404)
+
+
+def editable(doc):
+    if doc["status"] not in ("draft", "failed"):
+        abort(409, "This document is being sent")
+    if doc["status"] == "failed":
+        doc["status"] = "draft"
+
+
+def current_doc(create=True):
+    """The document new scans go into: the selected draft, else a new one."""
+    doc = next((d for d in state["docs"] if d["id"] == state["current"]), None)
+    if doc and doc["status"] in ("draft", "failed"):
+        return doc
+    if not create:
+        return None
+    doc = new_doc()
+    state["docs"].append(doc)
+    state["current"] = doc["id"]
+    return doc
+
+
+def remove_page_files(doc):
+    for page in doc["pages"]:
+        shutil.rmtree(DRAFT / page["id"], ignore_errors=True)
+
+
+# ---------------------------------------------------------------- images
+
+def blank_score(img):
+    """Percentage of dark pixels, ignoring the margins and isolated specks."""
+    cfg = CONFIG["blank_page"]
+    grey = ImageOps.grayscale(img)
+    grey = grey.reduce(4) if min(grey.size) > 800 else grey
+    w, h = grey.size
+    m = cfg["ignore_margin_percent"] / 100
+    grey = grey.crop((int(w * m), int(h * m), int(w * (1 - m)), int(h * (1 - m))))
+    grey = grey.filter(ImageFilter.MedianFilter(3))
+    hist = grey.histogram()
+    dark = sum(hist[: cfg["dark_threshold"]])
+    total = grey.size[0] * grey.size[1]
+    return 100.0 * dark / total if total else 0.0
+
+
+def starts_with_background(grey):
+    """True if the top rows are the scanner's flat grey background, not paper.
+
+    The DR-C125's background measures about 240 of 255 with almost no variation; white
+    paper is brighter and has specks. Without this check a page longer than the scan (or a
+    test image) would lose its blank top margin to the trim.
+    """
+    cfg = CONFIG.get("background", {"grey": 240, "tolerance": 6})
+    top = grey.crop((0, 0, grey.width, 4)).resize((max(1, grey.width // 4), 1), Image.BOX)
+    vals = list(top.getdata())
+    mean = sum(vals) / len(vals)
+    std = (sum((v - mean) ** 2 for v in vals) / len(vals)) ** 0.5
+    return abs(mean - cfg["grey"]) <= cfg["tolerance"] and std < 4
+
+
+def trim_background(img, resolution):
+    """Cut the scanner background strip from the top of a page (after rotation).
+
+    The scan runs the scanner's full length, so past the paper the top of the page (after
+    rotation) is a flat grey strip of the scanner's background, ending at the paper's
+    shadowed edge. Rows are cut while they stay flat and match the colour of the first rows;
+    at least 50 mm of page is always kept.
+    """
+    grey = ImageOps.grayscale(img)
+    w, h = grey.size
+    rows = grey.resize((max(1, w // 4), h)).load()
+    small_w = max(1, w // 4)
+    limit = h - int(50 / 25.4 * resolution)
+
+    def stats(y):
+        vals = [rows[x, y] for x in range(small_w)]
+        mean = sum(vals) / len(vals)
+        return mean, (sum((v - mean) ** 2 for v in vals) / len(vals)) ** 0.5
+
+    if not starts_with_background(grey):
+        return img  # no scanner background at the top
+    bg_mean, bg_std = stats(0)
+    cut = 0
+    for y in range(min(limit, h - 1)):
+        mean, std = stats(y)
+        if std > 6 or abs(mean - bg_mean) > 6:
+            break
+        cut = y + 1
+    if cut:
+        # The paper's edge casts a dark shadow line about 1 mm deep. Cut it too, but only
+        # when brighter paper follows within 2 mm, so print reaching the edge is kept.
+        rows = grey.crop((0, cut, w, min(h, cut + int(2.5 / 25.4 * resolution)))).resize((1, min(h - cut, int(2.5 / 25.4 * resolution))), Image.BOX)
+        means = list(rows.get_flattened_data()) if hasattr(rows, "get_flattened_data") else list(rows.getdata())
+        dark_end = max((i for i, m in enumerate(means[:int(2 / 25.4 * resolution)]) if m < 160), default=None)
+        if dark_end is not None and any(m > means[dark_end] + 40 for m in means[dark_end + 1:]):
+            cut += dark_end + 1
+    return img.crop((0, cut, w, h)) if cut else img
+
+
+def edge_angle(img):
+    """Tilt of the paper from its top edge against the scanner background, or None.
+
+    Run before the background is trimmed: the scan runs past the paper, so the top of the
+    page is flat grey down to the paper's edge. Each column in the middle 70% (curled
+    corners skipped) gives the row where the grey ends; a line through them, refitted
+    without outliers, gives the angle. Returns 0 for under 0.1 degrees.
+    """
+    import math
+    grey = ImageOps.grayscale(img)
+    w, h = grey.size
+    px = grey.load()
+    if not starts_with_background(grey):
+        return None  # no scanner background at the top, so no edge to measure
+    bg = sum(px[x, 2] for x in range(w // 4, 3 * w // 4, 8)) / len(range(w // 4, 3 * w // 4, 8))
+    pts = []
+    for x in range(int(w * .15), int(w * .85), 16):
+        for y in range(0, min(h, int(h * .3))):
+            if abs(sum(px[x + k, y] for k in (-2, -1, 0, 1, 2)) / 5 - bg) > 14:
+                pts.append((x, y))
+                break
+    if len(pts) < 40:
+        return None
+    for _ in range(2):
+        n = len(pts)
+        mx = sum(p[0] for p in pts) / n
+        my = sum(p[1] for p in pts) / n
+        slope = sum((x - mx) * (y - my) for x, y in pts) / sum((x - mx) ** 2 for x, _ in pts)
+        res = [abs(y - (my + slope * (x - mx))) for x, y in pts]
+        cut = sorted(res)[int(len(res) * .8)] + 2
+        pts = [p for p, r in zip(pts, res) if r <= cut]
+    angle = math.degrees(math.atan(slope))
+    if abs(angle) > 5 or len(pts) < 30:
+        return None
+    return round(angle, 2) if abs(angle) >= 0.1 else 0.0
+
+
+def skew_angle(img):
+    """Angle in degrees that makes the lines of text level, or 0 if unsure.
+
+    Rotates a small grey copy through -3 to 3 degrees and keeps the angle where the rows
+    are most uneven (text lines and gaps line up with the rows).
+    """
+    grey = ImageOps.grayscale(img)
+    grey.thumbnail((700, 700))
+    ink = grey.point(lambda v: 255 if v < 160 else 0)
+    if sum(ink.histogram()[255:]) < 0.002 * ink.size[0] * ink.size[1]:
+        return 0.0  # too little on the page to judge
+
+    def score(angle):
+        rows = ink.rotate(angle, resample=Image.BILINEAR).resize((1, ink.size[1]), Image.BOX)
+        vals = list(rows.getdata())
+        return sum((a - b) ** 2 for a, b in zip(vals, vals[1:]))
+
+    coarse = max((a / 2 for a in range(-6, 7)), key=score)
+    best = max((coarse + a / 10 for a in range(-5, 6)), key=score)
+    base = score(0)
+    if abs(best) < 0.15 or score(best) < base * 1.05:
+        return 0.0  # straight already, or no clear improvement
+    return best
+
+
+def correct(img, resolution=300):
+    """Turn pages the right way up, trim the background and tone down the colour."""
+    degrees = CONFIG.get("rotate_degrees", 0) % 360
+    if degrees:
+        img = img.rotate(-degrees, expand=True)
+    filled = None
+    if CONFIG.get("deskew", True):
+        angle = edge_angle(img)
+        if angle is None:
+            angle = skew_angle(img)
+        if angle:
+            # Fill with the background grey so the trim below still finds a flat strip,
+            # then whiten whatever fill is left on the page.
+            bg = img.getpixel((img.width // 2, 2))
+            img = img.rotate(angle, resample=Image.BICUBIC, fillcolor=bg)
+            filled = Image.new("L", img.size, 255).rotate(angle, fillcolor=0)
+    if CONFIG.get("trim_background", True):
+        before = img.height
+        img = trim_background(img, resolution)
+        if filled is not None:
+            filled = filled.crop((0, before - img.height, img.width, before))
+    if filled is not None:
+        white = Image.new(img.mode, img.size, (255,) * len(img.getbands()) if img.mode != "1" else 1)
+        img = Image.composite(img, white, filled.point(lambda v: 255 if v > 128 else 0))
+    colour = CONFIG.get("colour", {})
+    gammas, gains = colour.get("gamma", [1, 1, 1]), colour.get("gain", [1, 1, 1])
+    if img.mode == "RGB" and colour.get("correction", True) and (gammas != [1, 1, 1] or gains != [1, 1, 1]):
+        # The DR-C125 reads green low in the mid-tones, so greys come out magenta and
+        # yellows orange. A curve per channel (fitted to photos of real pages) fixes the
+        # balance and keeps white white.
+        lut = []
+        for gamma, gain in zip(gammas, gains):
+            lut += [min(255, round(255 * (v / 255) ** gamma * gain)) for v in range(256)]
+        img = img.point(lut)
+    if img.mode == "RGB" and colour.get("saturation", 1) != 1:
+        img = ImageEnhance.Color(img).enhance(colour["saturation"])
+    if img.mode in ("RGB", "L") and colour.get("brightness", 1) != 1:
+        img = ImageEnhance.Brightness(img).enhance(colour["brightness"])
+    return img
+
+
+def make_derivatives(page_id):
+    """Thumbnail and preview JPEGs from the original PNG."""
+    folder = page_dir(page_id)
+    with Image.open(folder / "original.png") as img:
+        img.load()
+        view = img.convert("L") if img.mode in ("1", "L") else img.convert("RGB")
+        thumb = view.copy()
+        thumb.thumbnail((THUMB_WIDTH, THUMB_WIDTH * 2))
+        thumb.save(folder / "thumb.jpg", quality=80)
+        preview = view.copy()
+        preview.thumbnail((PREVIEW_LONG_SIDE, PREVIEW_LONG_SIDE))
+        preview.save(folder / "preview.jpg", quality=85)
+        return img.size
+
+
+def ingest(png_path, batch, settings, side):
+    page_id = uuid.uuid4().hex
+    folder = DRAFT / page_id
+    folder.mkdir(parents=True)
+    with Image.open(png_path) as img:
+        img.load()
+        fixed = correct(img, settings["resolution"])
+        score = blank_score(fixed)
+    fixed.save(folder / "original.png")
+    png_path.unlink(missing_ok=True)
+    size = make_derivatives(page_id)
+    blank = score < CONFIG["blank_page"]["max_dark_percent"]
+    return {
+        "id": page_id,
+        "batch": batch,
+        "side": side,
+        "mode": settings["mode"],
+        "resolution": settings["resolution"],
+        "size": size,
+        "blank_score": round(score, 3),
+        "blank": blank,
+        "excluded": blank,
+        "rev": 0,
+    }
+
+
+# ---------------------------------------------------------------- scanner
+
+def find_device():
+    """First canon_dr device, or SCANSTATION_DEVICE if set. Address changes on replug."""
+    if os.environ.get("SCANSTATION_DEVICE"):
+        return os.environ["SCANSTATION_DEVICE"], "override"
+    try:
+        out = subprocess.run([SCANIMAGE, "-L"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"scanimage could not run: {exc}"
+    for name, desc in re.findall(r"device `([^']+)' is a (.+)", out):
+        if name.startswith("canon_dr:"):
+            return name, desc.strip()
+    return None, "Scanner not found. Check it is plugged in and switched on."
+
+
+def scan_args(device, settings, pattern):
+    # Always scan the full length: with a shorter length the DR-C125 starts the image about
+    # 12 mm into the page and the bottom of an A4 page is lost (measured 2026-12-09).
+    # The paper's own length comes from trim_background.
+    width, _ = PAPER[settings["paper"]]
+    length = MAX_LENGTH
+    return [
+        SCANIMAGE, "-d", device,
+        "--source", settings["source"],
+        "--mode", settings["mode"],
+        "--resolution", str(settings["resolution"]),
+        "--page-width", f"{width}", "--page-height", f"{length}",
+        "-l", "0", "-t", "0", "-x", f"{width}", "-y", f"{length}",
+        # The driver's deskew cuts about 12 mm off the leading edge (the bottom of the page),
+        # measured 2026-12-09, so it stays off and deskew() in this app straightens pages.
+        "--swdeskew=no",
+        "--df-thickness=" + ("yes" if CONFIG["double_feed_detection"] else "no"),
+        "--swcrop=" + ("yes" if CONFIG.get("auto_crop", True) else "no"),
+        "--format=png", f"--batch={pattern}",
+    ]
+
+
+def place_pages(pages, into, split, pages_per_sheet):
+    """Put a load's pages into the current document, or into new documents.
+
+    into "current": the whole load is added to the current document.
+    into "new": split 0 makes one new document; split N makes one per N sheets; split -1
+    starts a new document at every blank sheet (all its sides blank), and drops it.
+    Returns the numbers of the documents that got pages. The first new document becomes
+    the current one, so its details are on screen.
+    """
+    if not pages:
+        return []
+    if into == "current":
+        doc = current_doc()
+        doc["pages"] += pages
+        return [doc["number"]]
+    sheets = [pages[i:i + pages_per_sheet] for i in range(0, len(pages), pages_per_sheet)]
+    if split == -1:
+        chunks, chunk = [], []
+        for sheet in sheets:
+            if all(p["blank"] for p in sheet):
+                for p in sheet:
+                    shutil.rmtree(DRAFT / p["id"], ignore_errors=True)
+                if chunk:
+                    chunks.append(chunk)
+                chunk = []
+            else:
+                chunk += sheet
+        if chunk:
+            chunks.append(chunk)
+    elif split == 0:
+        chunks = [pages]
+    else:
+        size = split * pages_per_sheet
+        chunks = [pages[i:i + size] for i in range(0, len(pages), size)]
+    if not chunks:
+        return []
+    first = current_doc(create=False)
+    docs = []
+    for chunk in chunks:
+        if first is not None and not first["pages"] and not docs:
+            doc = first  # use the empty document already on screen
+        else:
+            doc = new_doc()
+            state["docs"].append(doc)
+        doc["pages"] = chunk
+        docs.append(doc)
+    state["current"] = docs[0]["id"]
+    return [d["number"] for d in docs]
+
+
+def run_scan(settings):
+    tmp = Path(tempfile.mkdtemp(prefix="scan-", dir=DATA))
+    try:
+        device, detail = find_device()
+        if not device:
+            scan_status.update(error=detail, message="")
+            return
+        scan_status.update(message=f"Scanning on {detail}")
+        proc = subprocess.Popen(
+            scan_args(device, settings, str(tmp / "p%04d.png")),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        while proc.poll() is None:
+            # scanimage writes each page as .part and renames it when the page is complete.
+            scan_status["pages"] = len(list(tmp.glob("p*.png")))
+            time.sleep(0.5)
+        stderr = proc.stderr.read()
+        good = []
+        for f in sorted(tmp.glob("p*.png")):
+            try:
+                with Image.open(f) as im:
+                    im.load()
+                good.append(f)
+            except Exception:
+                f.unlink(missing_ok=True)
+
+        problem = ""
+        if "out of documents" in stderr.lower() and not good:
+            problem = "The feeder is empty. Load the pages and try again."
+        elif "out of documents" not in stderr.lower():
+            lines = [l for l in stderr.splitlines() if l.startswith("scanimage:") and "rounded" not in l]
+            if lines or proc.returncode not in (0, 7):
+                problem = (lines[-1].replace("scanimage: ", "") if lines
+                           else f"scanimage stopped with code {proc.returncode}")
+                if "jam" in problem.lower():
+                    problem += ". Possibly a double feed or jam. Clear the feeder, then scan the rest."
+
+        with lock:
+            state["batches"] += 1
+            batch = state["batches"]
+        duplex = settings["source"] == "ADF Duplex"
+        pages = []
+        for i, f in enumerate(good):  # slow part, outside the lock so the page stays live
+            scan_status["message"] = f"Processing page {i + 1} of {len(good)}"
+            side = ("front" if i % 2 == 0 else "back") if duplex else "front"
+            pages.append(ingest(f, batch, settings, side))
+
+        with lock:
+            numbers = place_pages(pages, settings["into"], settings["split"], 2 if duplex else 1)
+            save_state()
+
+        kept = sum(1 for p in pages if (DRAFT / p["id"]).exists())
+        dropped = (len(pages) - kept) // (2 if duplex else 1)
+        if numbers:
+            where = (f"document {numbers[0]}" if len(numbers) == 1
+                     else f"documents {numbers[0]} to {numbers[-1]}")
+            done = f"Added {kept} page{'s' if kept != 1 else ''} to {where}."
+            if dropped:
+                done += f" {dropped} blank separator sheet{'s' if dropped != 1 else ''} removed."
+        else:
+            done = "Only blank sheets came through." if pages else "No pages."
+        if problem:
+            scan_status.update(error=(done + " " if good else "") + problem, message="")
+        else:
+            scan_status.update(message=done, error="")
+    except Exception as exc:  # report, never leave the UI spinning
+        scan_status.update(error=f"Scan failed: {exc}", message="")
+    finally:
+        scan_status["running"] = False
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- Paperless
+
+def token_saved():
+    """True if the Keychain has a token (reads the item's attributes, not the secret)."""
+    out = subprocess.run(
+        ["/usr/bin/security", "find-generic-password", "-s", CONFIG["keychain_service"],
+         "-a", CONFIG["keychain_account"]], capture_output=True)
+    return out.returncode == 0
+
+
+def save_token(value):
+    """Store the token with /usr/bin/security, given on stdin so it never shows in `ps`.
+
+    Saving through the security tool (not the app) keeps it the item's trusted reader,
+    so reading the token for an upload never asks for permission, even after a rebuild.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9]{20,200}", value):
+        raise ValueError("That does not look like a Paperless token (letters and digits only)")
+    command = (f"add-generic-password -U -s {CONFIG['keychain_service']} "
+               f"-a {CONFIG['keychain_account']} -l 'Paperless token (Scan Station)' -w {value}\n")
+    out = subprocess.run(["/usr/bin/security", "-i"], input=command, capture_output=True, text=True)
+    if out.returncode != 0 or not token_saved():
+        raise RuntimeError("The Keychain did not save the token")
+
+
+def token():
+    out = subprocess.run(
+        ["/usr/bin/security", "find-generic-password", "-s", CONFIG["keychain_service"],
+         "-a", CONFIG["keychain_account"], "-w"],
+        capture_output=True, text=True)
+    if out.returncode != 0:
+        raise RuntimeError("No Paperless token saved. Add one in Settings.")
+    return out.stdout.strip()
+
+
+def paperless(method, path, **kwargs):
+    if not CONFIG.get("paperless_url"):
+        raise RuntimeError("No Paperless address set. Add it in Settings.")
+    url = CONFIG["paperless_url"].rstrip("/") + path
+    headers = {"Authorization": f"Token {token()}", "Accept": "application/json"}
+    resp = requests.request(method, url, headers=headers, timeout=120, **kwargs)
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Paperless replied {resp.status_code}: {resp.text[:300]}")
+    return resp.json()
+
+
+def list_all(path):
+    items, url = [], f"{path}?page_size=500&ordering=name"
+    while url:
+        data = paperless("GET", url)
+        items += [{"id": x["id"], "name": x["name"]} for x in data["results"]]
+        nxt = data.get("next")
+        url = nxt[nxt.index("/api/"):] if nxt else None
+    return items
+
+
+_names = {"at": 0}
+
+
+def name_of(kind, item_id):
+    """Name of a correspondent or document type, from a list cached for 10 minutes."""
+    if not item_id:
+        return ""
+    if time.time() - _names["at"] > 600:
+        try:
+            for k in ("correspondents", "document_types"):
+                _names[k] = {x["id"]: x["name"] for x in list_all(f"/api/{k}/")}
+            _names["at"] = time.time()
+        except Exception:
+            return ""
+    return _names.get(kind, {}).get(item_id, "")
+
+
+def build_pdf(pages):
+    quality = CONFIG["jpeg_quality"]
+    images = []
+    for page in pages:
+        with Image.open(page_dir(page["id"]) / "original.png") as img:
+            img.load()
+            buf = io.BytesIO()
+            dpi = (page["resolution"], page["resolution"])
+            if img.mode == "1":
+                img.save(buf, format="PNG", dpi=dpi)  # line art stays lossless and small
+            else:
+                img = img.convert("L") if img.mode in ("L", "LA", "I;16") else img.convert("RGB")
+                img.save(buf, format="JPEG", quality=quality, dpi=dpi, optimize=True)
+            images.append(buf.getvalue())
+    return img2pdf.convert(images)
+
+
+def upload(doc):
+    """Build and upload one document. Called by the upload worker, outside the lock."""
+    pages = [p for p in doc["pages"] if not p["excluded"]]
+    pdf = build_pdf(pages)
+    OUTBOX.mkdir(parents=True, exist_ok=True)
+    meta = doc["meta"]
+    title = (meta.get("title") or "").strip()
+    # With no title Paperless titles the document from the file name, so make that useful.
+    name = title or " ".join(n for n in (name_of("correspondents", meta.get("correspondent")),
+                                         name_of("document_types", meta.get("document_type"))) if n)
+    safe = re.sub(r"[^\w\- ]+", "", name)[:80].strip() or "Scan"
+    pdf_path = OUTBOX / f"{time.strftime('%Y-%m-%d %H%M%S')} {safe}.pdf"
+    pdf_path.write_bytes(pdf)
+
+    data = []
+    if title:
+        data.append(("title", title))
+    for key in ("correspondent", "document_type"):
+        if meta.get(key):
+            data.append((key, str(int(meta[key]))))
+    for tag in meta.get("tags") or []:
+        data.append(("tags", str(int(tag))))
+    try:
+        task_id = paperless(
+            "POST", "/api/documents/post_document/", data=data,
+            files={"document": (f"{safe}.pdf", pdf, "application/pdf")})
+    except Exception:
+        pdf_path.unlink(missing_ok=True)  # the pages are still in the draft
+        raise
+    return task_id, pdf_path
+
+
+def task_info(task_id):
+    results = paperless("GET", f"/api/tasks/?task_id={task_id}")
+    if isinstance(results, dict):  # newer Paperless pages the task list
+        results = results.get("results", [])
+    return results[0] if results else {"status": "PENDING"}
+
+
+def task_document(info):
+    """The new document's id. Older Paperless says related_document; newer says
+    related_document_ids or result_data.document_id."""
+    ids = info.get("related_document_ids") or []
+    return (info.get("related_document") or (ids[0] if ids else None)
+            or (info.get("result_data") or {}).get("document_id"))
+
+
+def task_reason(info):
+    data = info.get("result_data")
+    return info.get("result") or (data.get("error") if isinstance(data, dict) else None) \
+        or "no reason given"
+
+
+STALLED = "Paperless has not finished after 15 minutes"
+
+
+worker_running = threading.Event()
+
+
+def worker():
+    """Upload queued documents one at a time, then follow them until Paperless is done."""
+    try:
+        while True:
+            with lock:
+                doc = next((d for d in state["docs"] if d["status"] == "queued"), None)
+                if doc:
+                    doc["status"], doc["message"] = "uploading", "Uploading"
+                    save_state()
+            if doc:
+                try:
+                    task_id, pdf_path = upload(doc)
+                    with lock:
+                        remove_page_files(doc)
+                        doc.update(status="processing", task_id=task_id, pdf=str(pdf_path),
+                                   uploaded_at=time.time(), message="Paperless is processing it")
+                        save_state()
+                except Exception as exc:
+                    with lock:
+                        doc.update(status="failed", message=f"Not sent: {exc}. The pages are still here.")
+                        save_state()
+                continue
+
+            with lock:
+                waiting = [d for d in state["docs"] if d["status"] == "processing"]
+                if not waiting and not any(d["status"] == "queued" for d in state["docs"]):
+                    worker_running.clear()  # under the lock, so a new send starts a new worker
+                    return
+            for doc in waiting:
+                try:
+                    info = task_info(doc["task_id"])
+                except Exception as exc:
+                    with lock:
+                        doc["message"] = f"Could not check Paperless: {exc}"
+                    continue
+                with lock:
+                    # Older Paperless reports SUCCESS, newer success.
+                    status = str(info.get("status") or "").upper()
+                    if status == "SUCCESS":
+                        Path(doc["pdf"]).unlink(missing_ok=True)
+                        related = task_document(info)
+                        doc.update(status="done", message="In Paperless", pdf=None,
+                                   document_url=(f"{CONFIG['paperless_url'].rstrip('/')}"
+                                                 f"/documents/{related}/details") if related else None)
+                    elif status in ("FAILURE", "REVOKED"):
+                        doc.update(status="rejected",
+                                   message=f"Paperless could not process it: {task_reason(info)}. "
+                                           f"The PDF is kept at {doc['pdf']}.")
+                    elif time.time() - doc.get("uploaded_at", 0) > TASK_TIMEOUT:
+                        # Keep checking: a slow Paperless is not a failed one.
+                        doc["message"] = f"{STALLED}. Still checking; its task list may say why."
+                    save_state()
+            time.sleep(3)
+    finally:
+        worker_running.clear()
+
+
+def recheck_stalled():
+    with lock:
+        for doc in state["docs"]:
+            if (doc["status"] == "rejected" and doc.get("task_id")
+                    and STALLED in (doc.get("message") or "")):
+                doc.update(status="processing", message="Paperless is processing it")
+
+
+def start_worker():
+    if not worker_running.is_set():
+        worker_running.set()
+        threading.Thread(target=worker, daemon=True).start()
+
+
+# ---------------------------------------------------------------- routes
+
+def public_state():
+    return {
+        "docs": state["docs"],
+        "current": state["current"],
+        "scan": scan_status,
+        "options": {"sources": SOURCES, "modes": MODES, "resolutions": RESOLUTIONS,
+                    "papers": list(PAPER), "splits": SPLITS},
+        "defaults": CONFIG["defaults"],
+        "paperless_url": CONFIG["paperless_url"],
+    }
+
+
+def ok():
+    save_state()
+    return jsonify(public_state())
+
+
+ALLOWED_HOSTS = {f"127.0.0.1:{CONFIG['port']}", f"localhost:{CONFIG['port']}"}
+
+
+@app.before_request
+def local_only():
+    # Refuse requests addressed to any other host name (DNS rebinding), and cross-site
+    # POSTs from other web pages, which browsers send without asking first.
+    if request.host not in ALLOWED_HOSTS:
+        abort(403)
+    origin = request.headers.get("Origin")
+    if request.method != "GET" and origin and origin.split("//", 1)[-1] not in ALLOWED_HOSTS:
+        abort(403)
+
+
+@app.errorhandler(409)
+def conflict(err):
+    return jsonify({"error": err.description}), 409
+
+
+@app.get("/")
+def index():
+    return send_from_directory(HERE / "static", "index.html")
+
+
+@app.get("/api/state")
+def get_state():
+    with lock:
+        return jsonify(public_state())
+
+
+@app.get("/api/scanner")
+def get_scanner():
+    device, detail = find_device()
+    return jsonify({"found": bool(device), "device": device, "detail": detail})
+
+
+@app.post("/api/scan")
+def start_scan():
+    body = request.get_json()
+    settings = {
+        "source": body.get("source"), "mode": body.get("mode"),
+        "resolution": int(body.get("resolution", 0)), "paper": body.get("paper"),
+        "split": int(body.get("split") or 0),
+        "into": body.get("into") if body.get("into") in ("current", "new") else "new",
+    }
+    if settings["split"] not in SPLITS:
+        return jsonify({"error": "Unknown split setting"}), 400
+    if (settings["source"] not in SOURCES or settings["mode"] not in MODES
+            or settings["resolution"] not in RESOLUTIONS or settings["paper"] not in PAPER):
+        return jsonify({"error": "Unknown scan setting"}), 400
+    with lock:
+        if scan_status["running"]:
+            return jsonify({"error": "Already scanning"}), 409
+        DATA.mkdir(parents=True, exist_ok=True)
+        if settings["into"] == "current":
+            current_doc()  # make sure there is a draft to scan into
+        else:  # a fresh document, unless the one on screen is still empty
+            doc = current_doc(create=False)
+            if doc is None or doc["pages"]:
+                doc = new_doc()
+                state["docs"].append(doc)
+                state["current"] = doc["id"]
+        save_state()
+        scan_status.update(running=True, pages=0, message="Starting", error="")
+    threading.Thread(target=run_scan, args=(settings,), daemon=True).start()
+    return jsonify(public_state())
+
+
+@app.post("/api/docs")
+def create_doc():
+    with lock:
+        doc = current_doc(create=False)
+        if doc and not doc["pages"]:  # reuse an empty draft rather than pile up empties
+            return ok()
+        doc = new_doc()
+        state["docs"].append(doc)
+        state["current"] = doc["id"]
+        return ok()
+
+
+@app.post("/api/docs/<doc_id>/select")
+def select_doc(doc_id):
+    with lock:
+        find_doc(doc_id)
+        state["current"] = doc_id
+        return ok()
+
+
+@app.post("/api/docs/<doc_id>/meta")
+def set_meta(doc_id):
+    body = request.get_json()
+    with lock:
+        doc = find_doc(doc_id)
+        editable(doc)
+        doc["meta"] = {
+            "title": str(body.get("title") or "")[:200],
+            "correspondent": int(body["correspondent"]) if body.get("correspondent") else None,
+            "document_type": int(body["document_type"]) if body.get("document_type") else None,
+            "tags": [int(t) for t in body.get("tags") or []],
+        }
+        return ok()
+
+
+@app.post("/api/docs/<doc_id>/order")
+def reorder(doc_id):
+    ids = request.get_json().get("ids", [])
+    with lock:
+        doc = find_doc(doc_id)
+        editable(doc)
+        by_id = {p["id"]: p for p in doc["pages"]}
+        if sorted(ids) != sorted(by_id):
+            return jsonify({"error": "Page list changed, reload"}), 409
+        doc["pages"] = [by_id[i] for i in ids]
+        return ok()
+
+
+@app.post("/api/docs/<doc_id>/discard")
+def discard(doc_id):
+    with lock:
+        doc = find_doc(doc_id)
+        if doc["status"] in ("queued", "uploading"):
+            abort(409, "This document is being sent")
+        if scan_status["running"] and doc["id"] == state["current"]:
+            abort(409, "Wait for the scan to finish")
+        remove_page_files(doc)
+        state["docs"].remove(doc)
+        if state["current"] == doc_id:
+            drafts = [d for d in state["docs"] if d["status"] in ("draft", "failed")]
+            state["current"] = drafts[-1]["id"] if drafts else None
+        return ok()
+
+
+@app.post("/api/docs/bulk-discard")
+def bulk_discard():
+    """Discard every selected document that is not being sent."""
+    with lock:
+        docs = selected_drafts(request.get_json().get("ids") or [])
+        if scan_status["running"]:  # leave the document being scanned into
+            docs = [d for d in docs if d["id"] != state["current"]]
+        if not docs:
+            return jsonify({"error": "Nothing selected can be discarded"}), 400
+        for doc in docs:
+            remove_page_files(doc)
+            state["docs"].remove(doc)
+        if not any(d["id"] == state["current"] for d in state["docs"]):
+            drafts = [d for d in state["docs"] if d["status"] in ("draft", "failed")]
+            state["current"] = drafts[-1]["id"] if drafts else None
+        return ok()
+
+
+@app.post("/api/docs/clear-finished")
+def clear_finished():
+    with lock:
+        state["docs"] = [d for d in state["docs"] if d["status"] != "done"]
+        if not any(d["id"] == state["current"] for d in state["docs"]):
+            state["current"] = None
+        return ok()
+
+
+@app.post("/api/docs/<doc_id>/send")
+def send_one(doc_id):
+    with lock:
+        doc = find_doc(doc_id)
+        queue(doc)
+        start_worker()
+        return ok()
+
+
+@app.post("/api/send-all")
+def send_all():
+    with lock:
+        drafts = [d for d in state["docs"] if d["status"] in ("draft", "failed")
+                  and any(not p["excluded"] for p in d["pages"])]
+        if scan_status["running"]:  # leave the document being scanned into
+            drafts = [d for d in drafts if d["id"] != state["current"]]
+        if not drafts:
+            return jsonify({"error": "Nothing ready to send"}), 400
+        for doc in drafts:
+            queue(doc)
+        start_worker()
+        return ok()
+
+
+def queue(doc):
+    editable(doc)
+    if not any(not p["excluded"] for p in doc["pages"]):
+        abort(409, "This document has no pages to send")
+    if scan_status["running"] and doc["id"] == state["current"]:
+        abort(409, "Wait for the scan to finish")
+    doc.update(status="queued", message="Waiting to upload")
+    if state["current"] == doc["id"]:
+        state["current"] = None
+
+
+def selected_drafts(ids):
+    docs = [find_doc(i) for i in ids]
+    return [d for d in docs if d["status"] in ("draft", "failed")]
+
+
+@app.post("/api/docs/bulk-meta")
+def bulk_meta():
+    """Set correspondent and document type, add tags, or clear titles on several documents."""
+    body = request.get_json()
+    with lock:
+        docs = selected_drafts(body.get("ids") or [])
+        if not docs:
+            return jsonify({"error": "No documents selected that can be changed"}), 400
+        for doc in docs:
+            editable(doc)
+            meta = doc["meta"]
+            if body.get("correspondent"):
+                meta["correspondent"] = int(body["correspondent"])
+            if body.get("document_type"):
+                meta["document_type"] = int(body["document_type"])
+            for tag in body.get("add_tags") or []:
+                if int(tag) not in meta["tags"]:
+                    meta["tags"].append(int(tag))
+            if body.get("clear_title"):
+                meta["title"] = ""
+        return ok()
+
+
+@app.post("/api/send-selected")
+def send_selected():
+    with lock:
+        docs = [d for d in selected_drafts(request.get_json().get("ids") or [])
+                if any(not p["excluded"] for p in d["pages"])]
+        if scan_status["running"]:
+            docs = [d for d in docs if d["id"] != state["current"]]
+        if not docs:
+            return jsonify({"error": "Nothing selected is ready to send"}), 400
+        for doc in docs:
+            queue(doc)
+        start_worker()
+        return ok()
+
+
+@app.post("/api/pages/<page_id>/rotate")
+def rotate(page_id):
+    degrees = int(request.get_json().get("degrees", 90))
+    if degrees not in (90, 180, 270):
+        abort(400)
+    with lock:
+        doc, page = find_page(page_id)
+        editable(doc)
+        folder = page_dir(page_id)
+        cropped = (folder / "base.png").exists()
+        path = folder / ("base.png" if cropped else "original.png")
+        with Image.open(path) as img:
+            img.load()
+            # PIL rotates anticlockwise; the UI's 90 means clockwise.
+            rotated = img.rotate(-degrees, expand=True)
+        rotated.save(path)
+        if cropped:
+            if page.get("crop"):
+                page["crop"] = rotate_box(page["crop"], degrees)
+            make_full_preview(page_id)
+            apply_crop(page)
+        else:
+            page["size"] = make_derivatives(page_id)
+            page["rev"] += 1
+        return ok()
+
+
+def rotate_box(box, degrees):
+    """A crop box in fractions (left, top, right, bottom), turned clockwise with the page."""
+    for _ in range(degrees // 90):
+        left, top, right, bottom = box
+        box = [1 - bottom, left, 1 - top, right]
+    return box
+
+
+def apply_crop(page):
+    """Write original.png (and the JPEGs) from base.png and the page's crop box."""
+    folder = page_dir(page["id"])
+    with Image.open(folder / "base.png") as img:
+        img.load()
+        w, h = img.size
+        if page.get("crop"):
+            left, top, right, bottom = page["crop"]
+            img = img.crop((round(left * w), round(top * h), round(right * w), round(bottom * h)))
+        img.save(folder / "original.png")
+    page["size"] = make_derivatives(page["id"])
+    page["rev"] += 1
+
+
+def make_full_preview(page_id):
+    """Preview of the uncropped page, shown while cropping."""
+    folder = page_dir(page_id)
+    with Image.open(folder / "base.png") as img:
+        img.load()
+        view = img.convert("L") if img.mode in ("1", "L") else img.convert("RGB")
+        view.thumbnail((PREVIEW_LONG_SIDE, PREVIEW_LONG_SIDE))
+        view.save(folder / "full.jpg", quality=85)
+
+
+@app.post("/api/pages/<page_id>/crop")
+def crop(page_id):
+    """Crop a page to a box given in fractions of the uncropped page, or undo the crop (box null).
+
+    The uncropped page is kept as base.png, so a crop can always be changed or undone.
+    """
+    box = request.get_json().get("box")
+    if box is not None:
+        try:
+            box = [min(1.0, max(0.0, float(v))) for v in box]
+        except (TypeError, ValueError):
+            abort(400)
+        if len(box) != 4 or box[2] - box[0] < 0.05 or box[3] - box[1] < 0.05:
+            abort(400, "The crop is too small")
+        if box[0] <= 0.001 and box[1] <= 0.001 and box[2] >= 0.999 and box[3] >= 0.999:
+            box = None  # the whole page: same as no crop
+    with lock:
+        doc, page = find_page(page_id)
+        editable(doc)
+        folder = page_dir(page_id)
+        if not (folder / "base.png").exists():
+            if box is None:
+                return ok()
+            shutil.copyfile(folder / "original.png", folder / "base.png")
+            make_full_preview(page_id)
+        page["crop"] = box
+        apply_crop(page)
+        return ok()
+
+
+@app.post("/api/pages/<page_id>/exclude")
+def exclude(page_id):
+    excluded = bool(request.get_json().get("excluded"))
+    with lock:
+        doc, page = find_page(page_id)
+        editable(doc)
+        page["excluded"] = excluded
+        return ok()
+
+
+@app.post("/api/pages/<page_id>/split")
+def split(page_id):
+    """Move this page and every page after it into a new document, placed just after."""
+    with lock:
+        doc, page = find_page(page_id)
+        editable(doc)
+        if scan_status["running"] and doc["id"] == state["current"]:
+            abort(409, "Wait for the scan to finish")
+        i = doc["pages"].index(page)
+        if i == 0:
+            abort(409, "This is already the first page")
+        new = new_doc()
+        new["pages"], doc["pages"] = doc["pages"][i:], doc["pages"][:i]
+        state["docs"].insert(state["docs"].index(doc) + 1, new)
+        state["current"] = new["id"]
+        return ok()
+
+
+@app.get("/pages/<page_id>/<kind>.jpg")
+def page_image(page_id, kind):
+    if kind not in ("thumb", "preview", "full"):
+        abort(404)
+    path = page_dir(page_id) / f"{kind}.jpg"
+    if kind == "full" and not path.exists():
+        path = page_dir(page_id) / "preview.jpg"  # never cropped: the preview is the full page
+    if not path.exists():
+        abort(404)
+    resp = send_file(path, mimetype="image/jpeg")
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+# ---------------------------------------------------------------- settings
+# Each setting the page can change: (path in CONFIG, kind, limits). Everything else stays
+# in config.json for whoever builds the app.
+
+SETTINGS = {
+    "paperless_url": ("url", None),
+    "rotate_degrees": ("choice", [0, 90, 180, 270]),
+    "deskew": ("bool", None),
+    "double_feed_detection": ("bool", None),
+    "colour.correction": ("bool", None),
+    "colour.saturation": ("number", (0.3, 1.5)),
+    "colour.brightness": ("number", (0.7, 1.3)),
+    "blank_page.max_dark_percent": ("number", (0.0, 1.0)),
+    "jpeg_quality": ("number", (40, 95)),
+}
+
+
+def get_path(config, path):
+    for key in path.split("."):
+        config = config.get(key, {}) if isinstance(config, dict) else {}
+    return config
+
+
+def settings_values(config):
+    values = {}
+    for path in SETTINGS:
+        value = get_path(config, path)
+        if path == "colour.correction" and value == {}:
+            value = True
+        values[path] = value
+    return values
+
+
+def write_overrides(overrides):
+    """Save overrides to DATA/config.json, then reload CONFIG in place."""
+    user = DATA / "config.json"
+    DATA.mkdir(parents=True, exist_ok=True)
+    if overrides:
+        tmp = user.with_suffix(".tmp")
+        tmp.write_text(json.dumps(overrides, indent=2))
+        tmp.replace(user)
+    else:
+        user.unlink(missing_ok=True)
+    port = CONFIG["port"]
+    CONFIG.clear()
+    CONFIG.update(load_config())
+    CONFIG["port"] = port
+    _names["at"] = 0  # names may come from a different Paperless now
+
+
+@app.get("/api/settings")
+def get_settings():
+    return jsonify({"values": settings_values(CONFIG), "defaults": settings_values(BUILT_IN),
+                    "token_saved": token_saved()})
+
+
+@app.post("/api/settings")
+def set_settings():
+    body = request.get_json().get("values") or {}
+    user = DATA / "config.json"
+    overrides = json.loads(user.read_text()) if user.exists() else {}
+    for path, value in body.items():
+        if path not in SETTINGS:
+            abort(400, f"Unknown setting {path}")
+        kind, limits = SETTINGS[path]
+        if kind == "url":
+            value = str(value).strip().rstrip("/")
+            if not re.fullmatch(r"https?://[^\s/]+(/[^\s]*)?", value):
+                return jsonify({"error": "The Paperless address should start with https:// (or http://)"}), 400
+        elif kind == "bool":
+            value = bool(value)
+        elif kind == "choice":
+            value = int(value)
+            if value not in limits:
+                abort(400)
+        else:
+            value = float(value)
+            if not limits[0] <= value <= limits[1]:
+                return jsonify({"error": f"{path} must be between {limits[0]} and {limits[1]}"}), 400
+            if path == "jpeg_quality":
+                value = int(value)
+        # Store only what differs from the built-in setting.
+        keys = path.split(".")
+        target = overrides
+        for key in keys[:-1]:
+            target = target.setdefault(key, {})
+        if value == settings_values(BUILT_IN)[path]:
+            target.pop(keys[-1], None)
+        else:
+            target[keys[-1]] = value
+    overrides = {k: v for k, v in overrides.items() if v != {}}
+    with lock:
+        write_overrides(overrides)
+    return get_settings()
+
+
+@app.post("/api/settings/reset")
+def reset_settings():
+    """Put the page's settings back; keep the Paperless address and anything set by hand."""
+    user = DATA / "config.json"
+    overrides = json.loads(user.read_text()) if user.exists() else {}
+    for path in SETTINGS:
+        if path == "paperless_url":
+            continue
+        keys = path.split(".")
+        target = overrides
+        for key in keys[:-1]:
+            target = target.get(key, {})
+        if isinstance(target, dict):
+            target.pop(keys[-1], None)
+    overrides = {k: v for k, v in overrides.items() if v != {}}
+    with lock:
+        write_overrides(overrides)
+    return get_settings()
+
+
+@app.post("/api/settings/token")
+def set_token():
+    try:
+        save_token(str(request.get_json().get("token") or "").strip())
+    except (ValueError, RuntimeError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    return get_settings()
+
+
+@app.post("/api/settings/test")
+def test_connection():
+    """Check the saved address and token by asking Paperless who we are."""
+    try:
+        me = paperless("GET", "/api/ui_settings/")
+        user = (me.get("user") or {}).get("username") or "your account"
+        return jsonify({"ok": True, "message": f"Connected to Paperless as {user}."})
+    except requests.RequestException as exc:
+        return jsonify({"ok": False, "message": f"Could not reach Paperless: {exc.__class__.__name__}"})
+    except RuntimeError as exc:
+        text = str(exc)
+        if "401" in text or "403" in text:
+            text = "Paperless refused the token. Check it in your Paperless profile."
+        return jsonify({"ok": False, "message": text})
+
+
+@app.get("/api/paperless/meta")
+def paperless_meta():
+    try:
+        return jsonify({
+            "tags": list_all("/api/tags/"),
+            "correspondents": list_all("/api/correspondents/"),
+            "document_types": list_all("/api/document_types/"),
+        })
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+
+
+if __name__ == "__main__":
+    import fcntl
+    DATA.mkdir(parents=True, exist_ok=True)
+    _lock = open(DATA / ".app.lock", "w")  # shared with the Mac app: one copy at a time
+    try:
+        fcntl.flock(_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("Scan Station is already running (the Mac app or another browser copy).")
+    recheck_stalled()
+    if any(d["status"] == "processing" for d in state["docs"]):
+        start_worker()
+    app.run(host="127.0.0.1", port=CONFIG["port"], threaded=True)

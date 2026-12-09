@@ -1,0 +1,37 @@
+{
+  "paperless_url": "",
+  "keychain_service": "scan-station",
+  "keychain_account": "paperless-token",
+  "port": 8765,
+
+  "defaults": {
+    "source": "ADF Duplex",
+    "mode": "Color",
+    "resolution": 300,
+    "paper": "A4"
+  },
+
+  "rotate_degrees": 180,
+  "auto_crop": false,
+  "background": {
+    "grey": 240,
+    "tolerance": 6
+  },
+  "colour": {
+    "gamma": [1.0, 0.94, 1.02],
+    "gain": [1.0, 1.04, 1.0],
+    "saturation": 0.75,
+    "brightness": 1.0
+  },
+
+  "deskew": true,
+  "double_feed_detection": true,
+
+  "blank_page": {
+    "dark_threshold": 200,
+    "max_dark_percent": 0.02,
+    "ignore_margin_percent": 6
+  },
+
+  "jpeg_quality": 85
+}

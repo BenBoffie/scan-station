@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scan Station</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>Scan Station</h1>
+  <span id="scanner" class="muted">Looking for the scanner…</span>
+  <button id="open-settings" class="header-button">Settings</button>
+</header>
+
+<main>
+  <nav class="queue">
+    <h2>Documents</h2>
+    <label class="check" id="select-all-row" hidden><input type="checkbox" id="select-all"> Select all</label>
+    <div id="docs" class="docs"></div>
+    <button id="new-doc">+ New document</button>
+    <button id="send-all" class="primary" disabled>Upload all</button>
+    <button id="clear-finished" class="link" hidden>Clear uploaded</button>
+  </nav>
+
+  <section class="workspace">
+    <div class="toolbar">
+      <label>Sides <select id="source"></select></label>
+      <label>Colour <select id="mode"></select></label>
+      <label>Resolution <select id="resolution"></select></label>
+      <label>Paper <select id="paper"></select></label>
+      <label>New documents <select id="split"></select></label>
+      <button id="scan-new" class="primary">Scan as new document</button>
+      <button id="scan-more">Scan more into this document</button>
+    </div>
+    <div id="status" class="status" aria-live="polite"></div>
+
+    <div id="empty" class="empty">
+      <p>Load pages face down, then press <strong>Scan as new document</strong>.</p>
+      <p class="muted">A long document can go through in several loads: scan the first, then
+      <strong>Scan more</strong> for the rest. For a pile of documents, set
+      <strong>New documents</strong>: one per sheet (or per 2, 3 or 4) when they are all the
+      same length, or split at blank sheets, with a blank sheet of paper between each
+      document. <strong>Split here</strong> on a page fixes anything joined wrongly.</p>
+    </div>
+    <div id="sent" class="empty" hidden></div>
+    <div id="pages" class="pages"></div>
+  </section>
+
+  <aside class="send">
+    <div id="bulk" hidden>
+      <h2 id="bulk-heading">Selected</h2>
+      <p class="muted">Changes apply to every selected document. Anything left on
+      <em>Keep as is</em> is not changed.</p>
+      <label>Correspondent <select id="b-correspondent"><option value="">Keep as is</option></select></label>
+      <label>Document type <select id="b-document_type"><option value="">Keep as is</option></select></label>
+      <label>Add tags <input id="b-tagfilter" type="search" placeholder="Filter tags"></label>
+      <div id="b-tags" class="tags"></div>
+      <label class="check"><input type="checkbox" id="b-clear-title"> Clear titles, so Paperless
+        names them from the correspondent and document type</label>
+      <button id="b-apply">Apply to selected</button>
+      <button id="b-send" class="primary">Upload selected</button>
+      <button id="b-clear" class="link">Clear selection</button>
+      <button id="b-discard" class="link danger">Discard selected</button>
+    </div>
+    <div id="single">
+    <h2 id="doc-heading">Details</h2>
+    <p id="count" class="muted">No pages yet.</p>
+    <div id="details">
+      <label>Title <input id="title" type="text" placeholder="Blank: named from correspondent and type"></label>
+      <label>Correspondent <select id="correspondent"><option value="">None</option></select></label>
+      <label>Document type <select id="document_type"><option value="">None</option></select></label>
+      <label>Tags <input id="tagfilter" type="search" placeholder="Filter tags"></label>
+      <div id="tags" class="tags"></div>
+      <div id="meta-error" class="error"></div>
+      <button id="send" disabled>Upload this document</button>
+      <button id="discard" class="link danger">Discard this document</button>
+    </div>
+    <div id="doc-message" class="result" aria-live="polite"></div>
+    </div>
+  </aside>
+</main>
+
+<div id="viewer" class="viewer" hidden>
+  <button class="close" id="v-close" aria-label="Close">✕</button>
+  <button class="nav prev" id="v-prev" aria-label="Previous page">‹</button>
+  <figure>
+    <div class="v-stage" id="v-stage">
+      <img id="v-img" alt="">
+      <div class="crop-box" id="crop-box" hidden>
+        <span data-edge="nw"></span><span data-edge="n"></span><span data-edge="ne"></span>
+        <span data-edge="w"></span><span data-edge="e"></span>
+        <span data-edge="sw"></span><span data-edge="s"></span><span data-edge="se"></span>
+      </div>
+    </div>
+    <figcaption id="v-cap"></figcaption>
+    <div class="v-tools">
+      <button id="v-crop">Crop</button>
+      <button id="v-crop-apply" class="primary" hidden>Apply crop</button>
+      <button id="v-crop-reset" hidden>Undo crop</button>
+      <button id="v-crop-cancel" hidden>Cancel</button>
+    </div>
+  </figure>
+  <button class="nav next" id="v-next" aria-label="Next page">›</button>
+</div>
+
+<div id="settings" class="modal" hidden>
+  <form id="settings-form" class="sheet" autocomplete="off">
+    <h2>Settings</h2>
+    <p id="s-welcome" class="hint" hidden>Welcome. To send scans to Paperless, add its address
+    and an API token, then press <strong>Test connection</strong>. You can scan and check pages
+    before this is done.</p>
+
+    <fieldset>
+      <legend>Paperless</legend>
+      <label>Address <input id="s-paperless_url" type="url" placeholder="https://paperless.example.com" required></label>
+      <label>API token
+        <input id="s-token" type="password" placeholder="Paste a new token to replace the saved one">
+        <span id="s-token-state" class="hint"></span>
+      </label>
+      <p class="hint">In Paperless: your name at the top right, then <em>My Profile</em>, then the
+      token's copy button. It is kept in the macOS Keychain, never in a file.</p>
+      <div class="row"><button type="button" id="s-test">Test connection</button>
+        <span id="s-test-result" class="hint" aria-live="polite"></span></div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Scanner</legend>
+      <label>Turn pages on arrival <select id="s-rotate_degrees">
+        <option value="0">Don't turn</option><option value="90">90° clockwise</option>
+        <option value="180">Upside down (180°)</option><option value="270">90° anticlockwise</option></select>
+        <span class="hint">The DR-C125 delivers pages upside down.</span></label>
+      <label class="check"><input id="s-deskew" type="checkbox"> Straighten crooked pages</label>
+      <label class="check"><input id="s-double_feed_detection" type="checkbox"> Stop when two sheets feed together</label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Pages</legend>
+      <label class="check"><input id="s-colour.correction" type="checkbox"> Colour correction for the DR-C125</label>
+      <label>Colour strength <span class="range"><input id="s-colour.saturation" type="range" min="0.3" max="1.5" step="0.05"><output></output></span>
+        <span class="hint">1 is as scanned; lower is softer.</span></label>
+      <label>Brightness <span class="range"><input id="s-colour.brightness" type="range" min="0.7" max="1.3" step="0.02"><output></output></span></label>
+      <label>Blank page threshold <span class="range"><input id="s-blank_page.max_dark_percent" type="range" min="0" max="0.2" step="0.005"><output></output></span>
+        <span class="hint">Pages with less ink than this (% of the page) are left out as blank.
+        Raise it if blank backs slip through; lower it if light pages are left out.</span></label>
+      <label>PDF image quality <span class="range"><input id="s-jpeg_quality" type="range" min="40" max="95" step="5"><output></output></span>
+        <span class="hint">Higher is sharper and larger.</span></label>
+      <p class="hint">Changes apply to the next scan; pages already scanned stay as they are.</p>
+    </fieldset>
+
+    <div id="s-error" class="error" aria-live="polite"></div>
+    <div class="row end">
+      <button type="button" id="s-reset" class="link">Reset to defaults</button>
+      <button type="button" id="s-cancel">Cancel</button>
+      <button type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

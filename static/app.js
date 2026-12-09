@@ -1,0 +1,703 @@
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+let state = null;
+let allTags = [];
+let polling = null;
+let viewerIndex = -1;
+let shownDocId = undefined;   // which document the details form is showing
+let metaTimer = null;
+const selected = new Set();   // document ids ticked in the list
+const bulkTags = new Set();
+
+const STATUS = {
+  draft: ["Not uploaded", ""],
+  queued: ["Waiting to upload", "busy"],
+  uploading: ["Uploading", "busy"],
+  processing: ["Paperless is processing", "busy"],
+  done: ["In Paperless", "done"],
+  failed: ["Upload failed", "bad"],
+  rejected: ["Paperless rejected it", "bad"],
+};
+const EDITABLE = new Set(["draft", "failed"]);
+
+async function api(path, options = {}) {
+  const resp = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status})`);
+  return data;
+}
+
+const post = (path, body = {}) => api(path, { method: "POST", body });
+
+// ------------------------------------------------------------ helpers
+
+const currentDoc = () => state.docs.find((d) => d.id === state.current) || null;
+const included = (doc) => (doc ? doc.pages.filter((p) => !p.excluded) : []);
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const busy = () => state.scan.running || state.docs.some((d) => ["queued", "uploading", "processing"].includes(d.status));
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  Object.assign(node, props);
+  node.append(...children);
+  return node;
+}
+
+// ------------------------------------------------------------ scan settings
+
+function fillSelect(node, values, current, label = (v) => v) {
+  node.innerHTML = "";
+  for (const v of values) {
+    node.append(el("option", { value: v, textContent: label(v), selected: String(v) === String(current) }));
+  }
+}
+
+function initSettings() {
+  const saved = JSON.parse(localStorage.getItem("scan-settings") || "{}");
+  const d = { ...state.defaults, ...saved };
+  const o = state.options;
+  fillSelect($("source"), o.sources, d.source, (v) => (v === "ADF Duplex" ? "Both sides" : "Front only"));
+  fillSelect($("mode"), o.modes, d.mode, (v) => ({ Color: "Colour", Gray: "Greyscale", Lineart: "Black and white" })[v]);
+  fillSelect($("resolution"), o.resolutions, d.resolution, (v) => `${v} dpi`);
+  fillSelect($("paper"), o.papers, d.paper);
+  fillSelect($("split"), o.splits, d.split ?? 0,
+             (v) => (v === 0 ? "Whole load as one" : v === -1 ? "Split at blank sheets"
+                     : v === 1 ? "One per sheet" : `One per ${v} sheets`));
+  for (const id of ["source", "mode", "resolution", "paper", "split"]) {
+    $(id).addEventListener("change", () => localStorage.setItem("scan-settings", JSON.stringify(scanSettings())));
+  }
+}
+
+const scanSettings = () => ({
+  source: $("source").value,
+  mode: $("mode").value,
+  resolution: Number($("resolution").value),
+  paper: $("paper").value,
+  split: Number($("split").value),
+});
+
+// ------------------------------------------------------------ rendering
+
+function render() {
+  const doc = currentDoc();
+  const scan = state.scan;
+
+  // scan bar: "more" adds to the open document; "new" starts new documents
+  const canAdd = doc && EDITABLE.has(doc.status) && doc.pages.length > 0;
+  const split = Number($("split").value || 0);
+  $("scan-new").disabled = scan.running;
+  $("scan-new").textContent = scan.running ? "Scanning…" : split === 0 ? "Scan as new document" : "Scan as new documents";
+  $("scan-more").hidden = !canAdd;
+  $("scan-more").disabled = scan.running;
+  if (canAdd) $("scan-more").textContent = `Scan more into document ${doc.number}`;
+  const status = $("status");
+  status.className = "status" + (scan.running ? " busy" : "") + (scan.error ? " error" : "");
+  status.textContent = scan.running
+    ? `${scan.message}${scan.pages && scan.message.startsWith("Scanning") ? `: ${plural(scan.pages, "page")} so far` : ""}`
+    : scan.error || scan.message;
+
+  for (const id of [...selected]) {  // drop ticks on documents that are gone or sent
+    const d = state.docs.find((x) => x.id === id);
+    if (!d || !EDITABLE.has(d.status)) selected.delete(id);
+  }
+  renderQueue();
+  renderDetails(doc);
+  renderBulk();
+  renderPages(doc);
+}
+
+function renderQueue() {
+  const box = $("docs");
+  box.innerHTML = "";
+  for (const doc of state.docs) {
+    const [label, kind] = STATUS[doc.status];
+    const n = included(doc).length;
+    const sub = doc.meta.title || (doc.status === "done" || doc.status === "processing" ? "" : "No title yet");
+    const b = el("button", { className: "doc" },
+      el("span", { className: "name", textContent: `Document ${doc.number}` }),
+      el("span", { className: "sub", textContent: [sub, EDITABLE.has(doc.status) ? plural(n, "page") : ""].filter(Boolean).join(" · ") }),
+      el("span", { className: `chip ${kind}`, textContent: label }));
+    b.setAttribute("aria-current", doc.id === state.current);
+    b.addEventListener("click", () => act(() => post(`/api/docs/${doc.id}/select`)));
+    const tick = el("input", { type: "checkbox", checked: selected.has(doc.id),
+                               disabled: !EDITABLE.has(doc.status), title: "Select for bulk changes" });
+    tick.setAttribute("aria-label", `Select document ${doc.number}`);
+    tick.addEventListener("change", () => {
+      tick.checked ? selected.add(doc.id) : selected.delete(doc.id);
+      render();
+    });
+    box.append(el("div", { className: "doc-row" }, tick, b));
+  }
+  const selectable = state.docs.filter((d) => EDITABLE.has(d.status));
+  $("select-all-row").hidden = selectable.length < 2;
+  $("select-all").checked = selectable.length > 0 && selectable.every((d) => selected.has(d.id));
+  const ready = state.docs.filter((d) => EDITABLE.has(d.status) && included(d).length);
+  $("send-all").disabled = ready.length === 0;
+  $("send-all").textContent = ready.length ? `Upload all (${ready.length})` : "Upload all";
+  $("clear-finished").hidden = !state.docs.some((d) => d.status === "done");
+}
+
+function renderDetails(doc) {
+  const editable = doc && EDITABLE.has(doc.status);
+  $("doc-heading").textContent = doc ? `Document ${doc.number}` : "Details";
+  $("details").hidden = !editable;
+  const msg = $("doc-message");
+  msg.innerHTML = "";
+  msg.className = "result";
+  if (doc && doc.message) {
+    msg.className = "result" + (["failed", "rejected"].includes(doc.status) ? " error" : "");
+    msg.append(doc.message + " ");
+  }
+  if (doc && doc.document_url) {
+    msg.append(el("a", { href: doc.document_url, target: "_blank", rel: "noopener", textContent: "Open in Paperless" }));
+  }
+  if (!doc) {
+    $("count").textContent = "Scan, or pick a document on the left.";
+    shownDocId = null;
+    return;
+  }
+  const n = included(doc).length;
+  const left = doc.pages.length - n;
+  $("count").textContent = editable
+    ? (doc.pages.length ? `${plural(n, "page")} will be uploaded${left ? `, ${left} left out` : ""}.` : "No pages yet.")
+    : "";
+  $("send").disabled = n === 0 || (state.scan.running && doc.id === state.current);
+  $("discard").hidden = false;
+
+  if (shownDocId !== doc.id) {  // only overwrite the form when switching documents
+    shownDocId = doc.id;
+    $("title").value = doc.meta.title || "";
+    $("correspondent").value = doc.meta.correspondent || "";
+    $("document_type").value = doc.meta.document_type || "";
+    $("tagfilter").value = "";
+    renderTags();
+  }
+}
+
+function renderPages(doc) {
+  const grid = $("pages");
+  grid.innerHTML = "";
+  const editable = doc && EDITABLE.has(doc.status);
+  $("empty").hidden = !!(doc && (doc.pages.length || !editable));
+  $("sent").hidden = !doc || editable;
+  if (doc && !editable) {
+    $("sent").textContent = `Document ${doc.number}: ${STATUS[doc.status][0].toLowerCase()}. ` +
+      "Pages leave this Mac once Paperless has the upload.";
+  }
+  if (!editable) return;
+
+  let number = 0;
+  doc.pages.forEach((page, i) => {
+    if (!page.excluded) number += 1;
+    const card = el("div", { className: "card" + (page.excluded ? " excluded" : ""), draggable: true });
+    if (i > 0 && doc.pages[i - 1].batch !== page.batch) card.classList.add("batch-start");
+    card.dataset.id = page.id;
+
+    const img = el("img", { src: `/pages/${page.id}/thumb.jpg?v=${page.rev}`, alt: `Page ${i + 1}`, draggable: false });
+    const thumb = el("div", { className: "thumb" }, img);
+    thumb.addEventListener("click", () => openViewer(i));
+
+    const meta = el("div", { className: "meta" },
+      el("span", { className: "num", textContent: page.excluded ? "Left out" : `Page ${number}` }),
+      el("span", { textContent: `Load ${page.batch} · ${page.side}` }));
+
+    const actions = el("div", { className: "actions" },
+      button("↺", "Rotate left", () => rotate(page.id, 270)),
+      button("↻", "Rotate right", () => rotate(page.id, 90)),
+      button(page.excluded ? "Put back" : "Leave out", page.excluded ? "Include this page" : "Leave this page out",
+             () => setExcluded(page.id, !page.excluded)));
+
+    card.append(thumb, meta);
+    if (page.blank) {
+      card.append(el("span", { className: "badge", textContent: page.excluded ? "Looks blank, left out" : "Looks blank" }));
+    }
+    card.append(actions);
+    if (i > 0) {
+      card.append(button("Split here", "Start a new document from this page",
+                         () => act(() => post(`/api/pages/${page.id}/split`)), "link"));
+    }
+    addDrag(card, doc);
+    grid.append(card);
+  });
+}
+
+function button(text, title, onClick, className = "") {
+  const b = el("button", { textContent: text, title, className });
+  b.setAttribute("aria-label", title);
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+// ------------------------------------------------------------ bulk changes
+
+function renderBulk() {
+  const n = selected.size;
+  $("bulk").hidden = n === 0;
+  $("single").hidden = n > 0;
+  if (!n) return;
+  $("bulk-heading").textContent = `${plural(n, "document")} selected`;
+  const ready = [...selected].filter((id) => included(state.docs.find((d) => d.id === id)).length).length;
+  $("b-send").disabled = ready === 0;
+  $("b-send").textContent = `Upload ${plural(ready, "document")}`;
+}
+
+function renderBulkTags() {
+  const filter = $("b-tagfilter").value.trim().toLowerCase();
+  const box = $("b-tags");
+  box.innerHTML = "";
+  for (const tag of allTags) {
+    const on = bulkTags.has(tag.id);
+    if (filter && !on && !tag.name.toLowerCase().includes(filter)) continue;
+    const b = el("button", { className: "tag", textContent: tag.name });
+    b.setAttribute("aria-pressed", on);
+    b.addEventListener("click", () => { on ? bulkTags.delete(tag.id) : bulkTags.add(tag.id); renderBulkTags(); });
+    box.append(b);
+  }
+}
+$("b-tagfilter").addEventListener("input", renderBulkTags);
+
+$("select-all").addEventListener("change", () => {
+  for (const d of state.docs) {
+    if (!EDITABLE.has(d.status)) continue;
+    $("select-all").checked ? selected.add(d.id) : selected.delete(d.id);
+  }
+  render();
+});
+
+$("b-clear").addEventListener("click", () => { selected.clear(); render(); });
+
+$("b-apply").addEventListener("click", async () => {
+  const body = {
+    ids: [...selected],
+    correspondent: $("b-correspondent").value || null,
+    document_type: $("b-document_type").value || null,
+    add_tags: [...bulkTags],
+    clear_title: $("b-clear-title").checked,
+  };
+  if (!body.correspondent && !body.document_type && !body.add_tags.length && !body.clear_title) {
+    return showError("Pick something to change first.");
+  }
+  await act(() => post("/api/docs/bulk-meta", body));
+  $("b-correspondent").value = "";
+  $("b-document_type").value = "";
+  $("b-clear-title").checked = false;
+  bulkTags.clear();
+  renderBulkTags();
+  shownDocId = undefined;  // the open document's form may have changed
+  render();
+  $("status").className = "status";
+  $("status").textContent = `Updated ${plural(body.ids.length, "document")}.`;
+});
+
+$("b-discard").addEventListener("click", async () => {
+  const docs = [...selected].map((id) => state.docs.find((d) => d.id === id)).filter(Boolean);
+  if (!docs.length) return;
+  const pages = docs.reduce((n, d) => n + d.pages.length, 0);
+  if (!confirm(`Discard ${plural(docs.length, "document")} and ${plural(pages, "scanned page")}? ` +
+               "They will not be uploaded, and this cannot be undone.")) return;
+  await act(() => post("/api/docs/bulk-discard", { ids: docs.map((d) => d.id) }));
+  selected.clear();
+  render();
+});
+
+$("b-send").addEventListener("click", async () => {
+  const ids = [...selected];
+  await act(() => post("/api/send-selected", { ids }));
+  selected.clear();
+  render();
+});
+
+// ------------------------------------------------------------ drag to reorder
+
+let dragId = null;
+
+function addDrag(card, doc) {
+  card.addEventListener("dragstart", (e) => {
+    dragId = card.dataset.id;
+    card.classList.add("dragging");
+    e.dataTransfer.effectAllowed = "move";
+  });
+  card.addEventListener("dragend", () => {
+    card.classList.remove("dragging");
+    document.querySelectorAll(".drop-before,.drop-after").forEach((c) => c.classList.remove("drop-before", "drop-after"));
+  });
+  card.addEventListener("dragover", (e) => {
+    if (!dragId || dragId === card.dataset.id) return;
+    e.preventDefault();
+    const after = e.offsetX > card.offsetWidth / 2;
+    card.classList.toggle("drop-after", after);
+    card.classList.toggle("drop-before", !after);
+  });
+  card.addEventListener("dragleave", () => card.classList.remove("drop-before", "drop-after"));
+  card.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    const after = card.classList.contains("drop-after");
+    card.classList.remove("drop-before", "drop-after");
+    const ids = doc.pages.map((p) => p.id).filter((id) => id !== dragId);
+    ids.splice(ids.indexOf(card.dataset.id) + (after ? 1 : 0), 0, dragId);
+    dragId = null;
+    await act(() => post(`/api/docs/${doc.id}/order`, { ids }));
+  });
+}
+
+// ------------------------------------------------------------ actions
+
+async function act(fn) {
+  try {
+    await flushMeta();
+    state = await fn();
+    render();
+    if (busy()) poll();
+  } catch (err) {
+    showError(err.message);
+    await refresh();
+  }
+}
+
+function showError(text) {
+  $("status").className = "status error";
+  $("status").textContent = text;
+}
+
+const rotate = (id, degrees) => act(() => post(`/api/pages/${id}/rotate`, { degrees }));
+const setExcluded = (id, excluded) => act(() => post(`/api/pages/${id}/exclude`, { excluded }));
+
+async function refresh() {
+  state = await api("/api/state");
+  render();
+  if (viewerIndex >= 0) showViewer();
+}
+
+function poll() {
+  if (polling) return;
+  polling = setInterval(async () => {
+    try { await refresh(); } catch { /* server restarting */ }
+    if (!busy()) { clearInterval(polling); polling = null; }
+  }, 1000);
+}
+
+$("scan-new").addEventListener("click", () => act(() => post("/api/scan", { ...scanSettings(), into: "new" })));
+$("scan-more").addEventListener("click", () => act(() => post("/api/scan", { ...scanSettings(), into: "current" })));
+$("split").addEventListener("change", () => render());
+$("new-doc").addEventListener("click", () => act(() => post("/api/docs")));
+$("send-all").addEventListener("click", () => act(() => post("/api/send-all")));
+$("clear-finished").addEventListener("click", () => act(() => post("/api/docs/clear-finished")));
+$("send").addEventListener("click", () => act(() => post(`/api/docs/${state.current}/send`)));
+$("discard").addEventListener("click", async () => {
+  const doc = currentDoc();
+  if (!doc) return;
+  const what = doc.pages.length ? ` and its ${plural(doc.pages.length, "scanned page")}` : "";
+  if (!confirm(`Discard document ${doc.number}${what}? This cannot be undone.`)) return;
+  await act(() => post(`/api/docs/${doc.id}/discard`));
+});
+
+// ------------------------------------------------------------ details (saved as you type)
+
+function readMeta() {
+  return {
+    title: $("title").value,
+    correspondent: $("correspondent").value || null,
+    document_type: $("document_type").value || null,
+    tags: [...document.querySelectorAll(".tag[aria-pressed=true]")].map((b) => Number(b.dataset.id))
+      .concat(hiddenSelectedTags()),
+  };
+}
+
+// Tags filtered out of view are still selected: keep them.
+function hiddenSelectedTags() {
+  const doc = currentDoc();
+  if (!doc) return [];
+  const shown = new Set([...document.querySelectorAll(".tag")].map((b) => Number(b.dataset.id)));
+  return doc.meta.tags.filter((t) => !shown.has(t));
+}
+
+function saveMetaSoon() {
+  clearTimeout(metaTimer);
+  metaTimer = setTimeout(flushMeta, 400);
+}
+
+async function flushMeta() {
+  clearTimeout(metaTimer);
+  const doc = currentDoc();
+  if (!doc || shownDocId !== doc.id || !EDITABLE.has(doc.status)) return;
+  const meta = readMeta();
+  if (JSON.stringify(meta) === JSON.stringify(doc.meta)) return;
+  try {
+    state = await post(`/api/docs/${doc.id}/meta`, meta);
+    renderQueue();
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+$("title").addEventListener("input", saveMetaSoon);
+$("correspondent").addEventListener("change", flushMeta);
+$("document_type").addEventListener("change", flushMeta);
+
+async function loadMeta() {
+  try {
+    const meta = await api("/api/paperless/meta");
+    for (const [key, items] of [["correspondent", meta.correspondents], ["document_type", meta.document_types]]) {
+      for (const it of items) {
+        $(key).append(el("option", { value: it.id, textContent: it.name }));
+        $(`b-${key}`).append(el("option", { value: it.id, textContent: it.name }));
+      }
+    }
+    allTags = meta.tags;
+    renderBulkTags();
+    shownDocId = undefined;  // refill the form now the lists exist
+    render();
+  } catch (err) {
+    $("meta-error").textContent = `Could not load lists from Paperless: ${err.message}`;
+  }
+}
+
+function renderTags() {
+  const doc = currentDoc();
+  const selected = new Set(doc ? doc.meta.tags : []);
+  const filter = $("tagfilter").value.trim().toLowerCase();
+  const box = $("tags");
+  box.innerHTML = "";
+  for (const tag of allTags) {
+    const on = selected.has(tag.id);
+    if (filter && !on && !tag.name.toLowerCase().includes(filter)) continue;
+    const b = el("button", { className: "tag", textContent: tag.name });
+    b.dataset.id = tag.id;
+    b.setAttribute("aria-pressed", on);
+    b.addEventListener("click", async () => {
+      b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") !== "true");
+      await flushMeta();
+      renderTags();
+    });
+    box.append(b);
+  }
+}
+$("tagfilter").addEventListener("input", renderTags);
+
+// ------------------------------------------------------------ viewer
+
+function openViewer(i) {
+  viewerIndex = i;
+  $("viewer").hidden = false;
+  showViewer();
+}
+
+function showViewer() {
+  const doc = currentDoc();
+  const page = doc && doc.pages[viewerIndex];
+  if (!page) return closeViewer();
+  if (cropBox) return;  // leave the page alone while it is being cropped
+  $("v-img").src = `/pages/${page.id}/preview.jpg?v=${page.rev}`;
+  $("v-cap").textContent = `${viewerIndex + 1} of ${doc.pages.length}` + (page.excluded ? " (left out)" : "") +
+    (page.crop ? " (cropped)" : "") + ". Arrow keys move, R rotates, X leaves out or puts back, C crops, Esc closes.";
+  const editable = EDITABLE.has(doc.status);
+  $("v-crop").hidden = !editable;
+  $("v-crop-apply").hidden = $("v-crop-cancel").hidden = true;
+  $("v-crop-reset").hidden = !(editable && page.crop);
+  $("crop-box").hidden = true;
+}
+
+function closeViewer() {
+  cropBox = null;
+  viewerIndex = -1;
+  $("viewer").hidden = true;
+}
+
+// ------------------------------------------------------------ crop
+// The box is in fractions of the uncropped page: [left, top, right, bottom].
+
+let cropBox = null;
+
+function startCrop() {
+  const page = currentDoc().pages[viewerIndex];
+  cropBox = page.crop ? [...page.crop] : [0, 0, 1, 1];
+  const img = $("v-img");
+  img.onload = () => { img.onload = null; drawCrop(); $("crop-box").hidden = false; };
+  img.src = `/pages/${page.id}/full.jpg?v=${page.rev}`;
+  $("v-cap").textContent = "Drag the edges or corners, or drag the box to move it. Enter applies, Esc cancels.";
+  $("v-crop").hidden = $("v-crop-reset").hidden = true;
+  $("v-crop-apply").hidden = $("v-crop-cancel").hidden = false;
+}
+
+function drawCrop() {
+  const [l, t, r, b] = cropBox;
+  Object.assign($("crop-box").style, {
+    left: `${l * 100}%`, top: `${t * 100}%`, width: `${(r - l) * 100}%`, height: `${(b - t) * 100}%`,
+  });
+}
+
+function cancelCrop() {
+  cropBox = null;
+  showViewer();
+}
+
+async function applyCrop() {
+  const page = currentDoc().pages[viewerIndex];
+  const box = cropBox;
+  cropBox = null;
+  await act(() => post(`/api/pages/${page.id}/crop`, { box }));
+  showViewer();
+}
+
+$("crop-box").addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  const edge = e.target.dataset.edge || "move";
+  const rect = $("v-stage").getBoundingClientRect();
+  const start = [...cropBox];
+  const x0 = e.clientX, y0 = e.clientY;
+  const MIN = 0.05;
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const move = (ev) => {
+    const dx = (ev.clientX - x0) / rect.width, dy = (ev.clientY - y0) / rect.height;
+    let [l, t, r, b] = start;
+    if (edge === "move") {
+      const mx = clamp(dx, -l, 1 - r), my = clamp(dy, -t, 1 - b);
+      l += mx; r += mx; t += my; b += my;
+    } else {
+      if (edge.includes("w")) l = clamp(l + dx, 0, r - MIN);
+      if (edge.includes("e")) r = clamp(r + dx, l + MIN, 1);
+      if (edge.includes("n")) t = clamp(t + dy, 0, b - MIN);
+      if (edge.includes("s")) b = clamp(b + dy, t + MIN, 1);
+    }
+    cropBox = [l, t, r, b];
+    drawCrop();
+  };
+  const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+});
+
+$("v-crop").addEventListener("click", startCrop);
+$("v-crop-apply").addEventListener("click", applyCrop);
+$("v-crop-cancel").addEventListener("click", cancelCrop);
+$("v-crop-reset").addEventListener("click", async () => {
+  const page = currentDoc().pages[viewerIndex];
+  await act(() => post(`/api/pages/${page.id}/crop`, { box: null }));
+  showViewer();
+});
+
+function step(delta) {
+  const doc = currentDoc();
+  viewerIndex = Math.max(0, Math.min(doc.pages.length - 1, viewerIndex + delta));
+  showViewer();
+}
+
+$("v-close").addEventListener("click", closeViewer);
+$("v-prev").addEventListener("click", () => step(-1));
+$("v-next").addEventListener("click", () => step(1));
+$("viewer").addEventListener("click", (e) => { if (e.target === $("viewer") && !cropBox) closeViewer(); });
+document.addEventListener("keydown", async (e) => {
+  if (viewerIndex < 0) return;
+  const page = currentDoc().pages[viewerIndex];
+  if (cropBox) {
+    if (e.key === "Escape") cancelCrop();
+    else if (e.key === "Enter") applyCrop();
+    return;
+  }
+  if (e.key === "Escape") closeViewer();
+  else if (e.key.toLowerCase() === "c" && EDITABLE.has(currentDoc().status)) startCrop();
+  else if (e.key === "ArrowLeft") step(-1);
+  else if (e.key === "ArrowRight") step(1);
+  else if (e.key.toLowerCase() === "r") { await rotate(page.id, e.shiftKey ? 270 : 90); showViewer(); }
+  else if (e.key.toLowerCase() === "x") { await setExcluded(page.id, !page.excluded); showViewer(); }
+});
+
+// ------------------------------------------------------------ settings
+
+const SETTING_IDS = ["paperless_url", "rotate_degrees", "deskew", "double_feed_detection", "colour.correction",
+  "colour.saturation", "colour.brightness", "blank_page.max_dark_percent", "jpeg_quality"];
+const sField = (key) => document.getElementById(`s-${key}`);
+const PERCENT = "blank_page.max_dark_percent";
+
+function showRange(input) {
+  const out = input.parentElement.querySelector("output");
+  if (!out) return;
+  const v = Number(input.value);
+  out.textContent = input.id === `s-${PERCENT}` ? `${(v * 100).toFixed(1)}%` : (Number.isInteger(v) ? v : v.toFixed(2));
+}
+
+function fillSettings(s) {
+  for (const key of SETTING_IDS) {
+    const f = sField(key), v = s.values[key];
+    if (f.type === "checkbox") f.checked = !!v; else f.value = v;
+    if (f.type === "range") showRange(f);
+  }
+  $("s-token").value = "";
+  $("s-token-state").textContent = s.token_saved ? "A token is saved in the Keychain." : "No token saved yet.";
+  $("s-token-state").className = "hint " + (s.token_saved ? "ok" : "bad");
+}
+
+async function openSettings(welcome = false) {
+  $("s-error").textContent = "";
+  $("s-test-result").textContent = "";
+  $("s-welcome").hidden = !welcome;
+  try { fillSettings(await api("/api/settings")); } catch (err) { $("s-error").textContent = err.message; }
+  $("settings").hidden = false;
+  $("s-paperless_url").focus();
+}
+
+const closeSettings = () => { $("settings").hidden = true; };
+
+async function saveSettings() {
+  const values = {};
+  for (const key of SETTING_IDS) {
+    const f = sField(key);
+    values[key] = f.type === "checkbox" ? f.checked : (f.type === "url" ? f.value : Number(f.value));
+  }
+  let s = await post("/api/settings", { values });
+  if ($("s-token").value.trim()) s = await post("/api/settings/token", { token: $("s-token").value.trim() });
+  fillSettings(s);
+  return s;
+}
+
+for (const input of document.querySelectorAll(".sheet input[type=range]")) {
+  input.addEventListener("input", () => showRange(input));
+}
+$("open-settings").addEventListener("click", () => openSettings());
+$("s-cancel").addEventListener("click", closeSettings);
+$("settings").addEventListener("click", (e) => { if (e.target === $("settings")) closeSettings(); });
+$("settings").addEventListener("keydown", (e) => { if (e.key === "Escape") closeSettings(); });
+$("settings-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("s-error").textContent = "";
+  try {
+    await saveSettings();
+    closeSettings();
+    loadMeta();  // the Paperless address or token may have changed
+  } catch (err) { $("s-error").textContent = err.message; }
+});
+$("s-test").addEventListener("click", async () => {
+  $("s-error").textContent = "";
+  $("s-test-result").className = "hint";
+  $("s-test-result").textContent = "Saving and checking…";
+  try {
+    await saveSettings();  // test what is on screen, not what was saved before
+    const r = await post("/api/settings/test");
+    $("s-test-result").textContent = r.message;
+    $("s-test-result").className = "hint " + (r.ok ? "ok" : "bad");
+  } catch (err) { $("s-test-result").textContent = ""; $("s-error").textContent = err.message; }
+});
+$("s-reset").addEventListener("click", async () => {
+  if (!confirm("Put every setting back to the built-in default? The Paperless address and token stay.")) return;
+  try { fillSettings(await post("/api/settings/reset")); } catch (err) { $("s-error").textContent = err.message; }
+});
+
+// ------------------------------------------------------------ start
+
+(async function start() {
+  await refresh();
+  initSettings();
+  if (busy()) poll();
+  // First run: nothing to upload to yet, so start on Settings.
+  const settings = await api("/api/settings").catch(() => null);
+  if (settings && (!settings.values.paperless_url || !settings.token_saved)) openSettings(true);
+  else loadMeta();
+  const s = await api("/api/scanner").catch(() => ({ found: false, detail: "Could not check" }));
+  $("scanner").textContent = s.found ? `Ready: ${s.detail}` : s.detail;
+  $("scanner").className = s.found ? "muted" : "error";
+})();
