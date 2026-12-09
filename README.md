@@ -1,4 +1,4 @@
-# Scan Station
+# Scan Station for Paperless-ngx
 
 Free software for scanning paper into [Paperless-ngx](https://docs.paperless-ngx.com/), on
 macOS and Linux. Load a stack into a document scanner, check the pages, fix anything odd, and
@@ -7,6 +7,9 @@ scanner through [SANE](http://www.sane-project.org/), which supports many scanne
 no current Mac driver.
 
 On a Mac it is an app in its own window. On Linux it runs in your browser.
+
+Scan Station is an independent companion app. It is not made by or affiliated with the
+Paperless-ngx project.
 
 ![Three bills scanned in one go, one per sheet, with the blank backs left out](docs/screenshots/main.png)
 

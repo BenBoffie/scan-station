@@ -16,6 +16,7 @@ header { display: flex; align-items: baseline; gap: 1rem; padding: .8rem 1.25rem
 h1 { font-size: 1.15rem; margin: 0; }
 h2 { font-size: 1rem; margin: 0 0 .5rem; }
 .muted { color: var(--muted); }
+header .subtitle { align-self: center; font-size: .85rem; margin-left: -.4rem; }
 header .badge { align-self: center; }
 header .badge a { color: inherit; }
 .sheet .hint a { color: var(--accent); }
