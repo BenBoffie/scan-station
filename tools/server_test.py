@@ -113,6 +113,17 @@ def main():
                 break
             time.sleep(0.5)
         check(not s["error"] and "Added" in s["message"], f"scan finished: {s['error'] or s['message']}")
+        try:
+            sys.path.insert(0, str(ROOT / "tools"))
+            import fake_photo
+            files = {"photo": ("photo.jpg", fake_photo.photo_jpeg(), "image/jpeg")}
+            r = anon.post(url + "/api/photo", files=files, data={"into": "new"}, headers={"Origin": url})
+            check(r.status_code == 401, "photo refused before logging in")
+            r = user.post(url + "/api/photo", files=files, data={"into": "new", "mode": "Gray"},
+                          headers={"Origin": url})
+            check(r.ok and "Added a photo" in r.json()["scan"]["message"], f"photo added once logged in {r.status_code}")
+        except ImportError:
+            print("skip  photo (needs Pillow to make the test photo)")
         settings = user.get(url + "/api/settings").json()
         check(settings["server"] and settings["login"] and settings["token_from_env"],
               "settings report server mode, login and the token from the environment")

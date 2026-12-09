@@ -62,7 +62,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: pip install requests
+      - run: pip install requests pillow
       - name: Build the image
         run: docker build -t scan-station:test .
       - name: Refuses to start without a password

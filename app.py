@@ -25,7 +25,7 @@ from pathlib import Path
 import img2pdf
 import requests
 from flask import Flask, abort, jsonify, redirect, request, send_file, send_from_directory, session
-from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageMath, ImageOps
 
 import sys
 
@@ -125,6 +125,7 @@ PREVIEW_LONG_SIDE = 1600
 TASK_TIMEOUT = 15 * 60
 
 app = Flask(__name__, static_folder=str(HERE / "static"), static_url_path="/static")
+app.config["MAX_CONTENT_LENGTH"] = 40 * 1024 * 1024  # a phone photo, with plenty to spare
 lock = threading.RLock()
 
 # ---------------------------------------------------------------- queue state
@@ -437,6 +438,164 @@ def ingest(png_path, batch, settings, side):
         "excluded": blank,
         "rev": 0,
     }
+
+
+# ---------------------------------------------------------------- photos
+
+# A phone photo of a page stands in for a scan: find the sheet, flatten it square, and even out
+# the light. None of the scanner's own corrections (its turn, colour curves, background trim)
+# apply. Pillow only, so nothing new to install; when the sheet can't be found the whole photo
+# is kept, and the crop tool does the rest.
+
+PHOTO_MAX_SIDE = 4000      # photos are scaled down to this before anything else
+PHOTO_PAGE_INCHES = 11.69  # the long side is taken as A4's, to give the PDF page a sensible size
+
+
+def otsu(hist):
+    """The grey level that best separates a histogram's dark and light halves."""
+    total = sum(hist)
+    weighted = sum(i * n for i, n in enumerate(hist))
+    below = below_sum = 0
+    best, level = -1.0, 128
+    for t, n in enumerate(hist):
+        below += n
+        if not below:
+            continue
+        above = total - below
+        if not above:
+            break
+        below_sum += t * n
+        spread = below * above * (below_sum / below - (weighted - below_sum) / above) ** 2
+        if spread > best:
+            best, level = spread, t
+    return level
+
+
+def quad_area(pts):
+    return abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1]))) / 2
+
+
+def find_paper(img):
+    """The sheet's corners in a photo (top left, top right, bottom right, bottom left), or None.
+
+    Works when the paper is lighter than what it sits on: the light area around the middle of
+    the photo is taken as the sheet, and its corners are the points furthest out diagonally.
+    """
+    small = img.convert("L")
+    small.thumbnail((480, 480))
+    small = small.filter(ImageFilter.GaussianBlur(2))
+    level = otsu(small.histogram())
+    mask = small.point(lambda v: 255 if v > level else 0)
+    # Close (fill the text and small marks on the page), then open (cut thin light joins to the
+    # background, such as a reflection along the table).
+    mask = mask.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.MinFilter(5))
+    mask = mask.filter(ImageFilter.MinFilter(5)).filter(ImageFilter.MaxFilter(5))
+    w, h = mask.size
+    seeds = [(w * fx // 8, h * fy // 8) for fy in (4, 3, 5) for fx in (4, 3, 5)]
+    seed = next((p for p in seeds if mask.getpixel(p) == 255), None)
+    if seed is None:
+        return None
+    ImageDraw.floodfill(mask, seed, 128)
+    pixels = mask.get_flattened_data() if hasattr(mask, "get_flattened_data") else mask.getdata()
+    tl = tr = br = bl = None
+    area = 0
+    for i, v in enumerate(pixels):
+        if v != 128:
+            continue
+        area += 1
+        x, y = i % w, i // w
+        s, d = x + y, x - y
+        if tl is None or s < tl[0]:
+            tl = (s, x, y)
+        if br is None or s > br[0]:
+            br = (s, x, y)
+        if tr is None or d > tr[0]:
+            tr = (d, x, y)
+        if bl is None or d < bl[0]:
+            bl = (d, x, y)
+    if not area or not 0.12 < area / (w * h) < 0.97:
+        return None  # nothing sheet-sized, or the sheet already fills the photo
+    corners = [(p[1], p[2]) for p in (tl, tr, br, bl)]
+    margin = max(w, h) // 50
+    if any(x < margin or y < margin or x >= w - margin or y >= h - margin for x, y in corners):
+        return None  # the sheet runs off the photo: keep it all rather than cut a guess
+    if area / max(quad_area(corners), 1) < 0.85:
+        return None  # not a four-sided shape: a hand, a fold, or the sheet runs off the photo
+    scale = img.width / w
+    return [((x + 0.5) * scale, (y + 0.5) * scale) for x, y in corners]
+
+
+def solve(matrix, values):
+    """Gaussian elimination, for the eight unknowns of a perspective transform."""
+    n = len(values)
+    rows = [row[:] + [v] for row, v in zip(matrix, values)]
+    for col in range(n):
+        pivot = max(range(col, n), key=lambda r: abs(rows[r][col]))
+        rows[col], rows[pivot] = rows[pivot], rows[col]
+        for r in range(n):
+            if r != col and rows[col][col]:
+                f = rows[r][col] / rows[col][col]
+                rows[r] = [a - f * b for a, b in zip(rows[r], rows[col])]
+    return [rows[i][n] / rows[i][i] for i in range(n)]
+
+
+def unwarp(img, corners):
+    """Flatten the sheet inside the four corners into an upright rectangle."""
+    (x0, y0), (x1, y1), (x2, y2), (x3, y3) = corners
+    dist = lambda ax, ay, bx, by: ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5
+    width = round(max(dist(x0, y0, x1, y1), dist(x3, y3, x2, y2)))
+    height = round(max(dist(x0, y0, x3, y3), dist(x1, y1, x2, y2)))
+    target = [(0, 0), (width, 0), (width, height), (0, height)]
+    matrix, values = [], []
+    for (u, v), (x, y) in zip(target, corners):  # from the output rectangle back into the photo
+        matrix.append([u, v, 1, 0, 0, 0, -u * x, -v * x])
+        values.append(x)
+        matrix.append([0, 0, 0, u, v, 1, -u * y, -v * y])
+        values.append(y)
+    return img.transform((width, height), Image.PERSPECTIVE, solve(matrix, values), Image.BICUBIC)
+
+
+def even_light(img):
+    """Divide out the paper's own brightness, so shadows and a warm light turn white."""
+    out = []
+    for band in img.split():
+        small = band.resize((max(1, band.width // 8), max(1, band.height // 8)), Image.BOX)
+        # The largest nearby value is the paper between the text; blur it into smooth light.
+        reach = max(7, max(small.size) // 40) | 1  # wider than any heading or picture's edge
+        light = small.filter(ImageFilter.MaxFilter(reach)).filter(ImageFilter.GaussianBlur(6))
+        light = light.resize(band.size, Image.BILINEAR)
+        even = ImageMath.lambda_eval(lambda a: a["float"](a["x"]) * 255 / (a["float"](a["l"]) + 1),
+                                     x=band, l=light)
+        # Lift the near-white paper to white and keep the text dark.
+        out.append(even.point(lambda v: v * 1.12 - 20).convert("L"))
+    return Image.merge(img.mode, out)
+
+
+def ingest_photo(stream, mode, batch):
+    """Make a page from a photo. Returns the page, and whether the sheet's edges were found."""
+    with Image.open(stream) as img:
+        img = ImageOps.exif_transpose(img).convert("RGB")
+    img.thumbnail((PHOTO_MAX_SIDE, PHOTO_MAX_SIDE))
+    corners = find_paper(img)
+    if corners:
+        img = unwarp(img, corners)
+    if mode == "Color":
+        img = even_light(img)
+    else:
+        img = even_light(img.convert("L"))
+        if mode == "Lineart":
+            img = img.point(lambda v: 255 if v > 150 else 0).convert("1", dither=Image.Dither.NONE)
+    page_id = uuid.uuid4().hex
+    folder = DRAFT / page_id
+    folder.mkdir(parents=True)
+    img.save(folder / "original.png")
+    size = make_derivatives(page_id)
+    resolution = max(72, round(max(size) / PHOTO_PAGE_INCHES))
+    return {
+        "id": page_id, "batch": batch, "side": "front", "mode": mode, "resolution": resolution,
+        "size": size, "blank_score": None, "blank": False, "excluded": False, "rev": 0,
+        "photo": True,
+    }, corners is not None
 
 
 # ---------------------------------------------------------------- scanner
@@ -1052,6 +1211,11 @@ def conflict(err):
     return jsonify({"error": err.description}), 409
 
 
+@app.errorhandler(413)
+def too_large(err):
+    return jsonify({"error": "That picture is too large (the limit is 40 MB)."}), 413
+
+
 @app.get("/")
 def index():
     return send_from_directory(HERE / "static", "index.html")
@@ -1121,6 +1285,44 @@ def start_scan():
         scan_status.update(running=True, pages=0, message="Starting", error="", target=doc["id"])
     threading.Thread(target=run_scan, args=(settings,), daemon=True).start()
     return jsonify(public_state())
+
+
+@app.post("/api/photo")
+def add_photo():
+    """A photo of a page, as a new document or added to the one on screen. No scanner needed."""
+    into = "current" if request.form.get("into") == "current" else "new"
+    mode = request.form.get("mode") if request.form.get("mode") in MODES else "Color"
+    photo = request.files.get("photo")
+    if photo is None:
+        return jsonify({"error": "No photo was sent"}), 400
+    with lock:
+        target = current_doc(create=False) if into == "current" else None
+        if target and scanning_into(target):
+            return jsonify({"error": "Wait for the scan to finish"}), 409
+        target_id = target["id"] if target else None
+        state["batches"] += 1
+        batch = state["batches"]
+    DATA.mkdir(parents=True, exist_ok=True)
+    try:  # the slow part, outside the lock
+        page, found = ingest_photo(photo.stream, mode, batch)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return jsonify({"error": "Scan Station can't read that file as a picture."}), 400
+    with lock:
+        doc = next((d for d in state["docs"] if d["id"] == target_id
+                    and d["status"] in ("draft", "failed") and not scanning_into(d)), None)
+        if doc is None:  # a new document, unless the one on screen is still empty
+            doc = current_doc(create=False)
+            if doc is None or doc["pages"] or scanning_into(doc):
+                doc = new_doc()
+                state["docs"].append(doc)
+        doc["status"] = "draft"
+        doc["pages"].append(page)
+        state["current"] = doc["id"]
+        if not scan_status["running"]:
+            scan_status.update(error="", message=f"Added a photo to document {doc['number']}."
+                               + ("" if found else " Couldn't find the page's edges, so the whole"
+                                  " photo is kept: crop it if needed."))
+        return ok()
 
 
 @app.post("/api/docs")

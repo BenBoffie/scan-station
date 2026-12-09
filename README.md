@@ -12,7 +12,7 @@ You can run it three ways:
 
 - **In your Docker stack, next to Paperless.** You use it from the browser on any phone or
   computer, behind a password, and can install it like an app. The scanner plugs into the
-  server.
+  server, or for a single page, just take a photo of it with your phone.
 - **As a Mac app.** The scanner plugs into the Mac.
 - **On Linux.** It runs in your browser on that computer.
 
@@ -44,6 +44,8 @@ pretend scanner, not a real one. If you try it, I'd love to hear how it went, go
 - Scans one or both sides from a document feeder, or a page at a time from a flatbed, in
   colour, grey or black and white, at 150 to 600 dpi (or whatever's closest that your scanner
   can do).
+- No scanner handy? Take a photo of the page with your phone instead. Scan Station finds the
+  edges of the paper, squares it up and whitens the background so it looks like a scan.
 - Long documents can go through in a few loads, and a pile can be split into separate
   documents as it scans: one per sheet (or every 2, 3 or 4 sheets), or wherever you've put a
   blank sheet between them.
@@ -65,6 +67,7 @@ in a PDF.
 
 This runs the browser version on your server, behind a password, so you can scan from any
 device on your network. The scanner plugs into the server, or you can use a network scanner.
+You don't need a scanner at all to use photos from your phone.
 
 1. Add it to your Paperless stack. There's a fuller example in
    [`compose.example.yaml`](compose.example.yaml), but this is the gist:
@@ -229,6 +232,21 @@ Your settings and documents are kept in `~/.local/share/scan-station/`. To updat
 6. Press **Upload all** or **Upload this document**. Or tick a few documents and use the
    panel that appears to set their details, upload them or discard them together.
 
+### Photos instead of the scanner
+
+For a single page, it's often quicker to take a photo. Press **Photo as new document** and
+your phone opens its camera (on a computer, you pick a picture instead). **Add a photo to
+document N** adds another page to the same document.
+
+For the best result, lay the page flat on something darker than the paper, like a table or
+benchtop, with the whole page in the shot. Scan Station finds the paper's edges, straightens
+it out, evens out shadows and makes the paper white. If it can't find all four edges (the page
+fills the photo, or runs off the side), it keeps the whole photo and tells you, and you can
+crop it with **C** in the page view. The **Colour** setting applies to photos too.
+
+The photo is shrunk to about 3000 pixels on your phone before it's sent, so it's quick even
+away from home.
+
 If you don't give a document a title, Paperless names it after the file, so Scan Station names
 the file after the correspondent and document type (say, "Acme Invoice"), or just "Scan" if
 neither is set.
@@ -312,6 +330,9 @@ Inside it:
 - **Could not load lists from Paperless:** try **Test connection** in Settings.
 - **Can't log in to the container, or it says Forbidden:** log in at the same address you use
   for the app. With `SCANSTATION_HTTPS=1`, logging in only works over `https://`.
+- **A photo comes out cut off or skewed:** the paper needs to stand out from what's under it.
+  Try a darker surface, get the whole page in, and avoid strong glare. You can always crop or
+  rotate it afterwards.
 - **The container can't see the scanner:** see
   [Getting the scanner into the container](#getting-the-scanner-into-the-container).
 - **Want more detail?** Run the browser version from a download of the code (see below) and
@@ -351,6 +372,8 @@ There are a few test scripts:
   scanner and a pretend Paperless.
 - [`tools/server_test.py`](tools/server_test.py) checks the container's login.
 - [`tools/review_test.py`](tools/review_test.py) makes sure bugs that have been fixed stay fixed.
+- [`tools/fake_photo.py`](tools/fake_photo.py) makes a pretend phone photo of a page (tilted,
+  shadowed, warm light) for testing photos.
 
 GitHub runs all of them on Linux and macOS, and builds and tests the container, every time
 something changes. [`tools/demo.py`](tools/demo.py) runs the app with made-up documents, and

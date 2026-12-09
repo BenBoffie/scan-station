@@ -21,12 +21,16 @@ const STATUS = {
 };
 const EDITABLE = new Set(["draft", "failed"]);
 let scannerReady = false;  // scanning is offered only once a scanner has been found
+let photoBusy = "";        // the message while a photo is being sent and processed
+let photoInto = "new";
+let lastError = "";        // the last action's error, shown until the next action
 
 async function api(path, options = {}) {
+  const form = options.body instanceof FormData;  // a photo goes as a form, the rest as JSON
   const resp = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
+    headers: form ? {} : { "Content-Type": "application/json" },
     ...options,
-    body: options.body ? JSON.stringify(options.body) : undefined,
+    body: options.body ? (form ? options.body : JSON.stringify(options.body)) : undefined,
   });
   if (resp.status === 401) {  // server mode: the login has expired
     location.href = "/login";
@@ -108,9 +112,15 @@ function render() {
   $("scan-more").hidden = !canAdd;
   $("scan-more").disabled = scan.running || !scannerReady;
   if (canAdd) $("scan-more").textContent = `Scan more into document ${doc.number}`;
+  // Photos need no scanner, so they stay on when there isn't one.
+  $("photo-new").disabled = !!photoBusy;
+  $("photo-more").hidden = !canAdd;
+  $("photo-more").disabled = !!photoBusy || (scan.running && doc && doc.id === scan.target);
+  if (canAdd) $("photo-more").textContent = `Add a photo to document ${doc.number}`;
   const status = $("status");
-  status.className = "status" + (scan.running ? " busy" : "") + (scan.error ? " error" : "");
-  status.textContent = scan.running
+  status.className = "status" + (scan.running || photoBusy ? " busy" : "")
+    + ((lastError || scan.error) && !photoBusy && !scan.running ? " error" : "");
+  status.textContent = photoBusy && !scan.running ? photoBusy : !scan.running && lastError ? lastError : scan.running
     ? `${scan.message}${scan.pages && scan.message.startsWith("Scanning") ? `: ${plural(scan.pages, "page")} so far` : ""}`
     : scan.error || scan.message;
 
@@ -217,7 +227,7 @@ function renderPages(doc) {
 
     const meta = el("div", { className: "meta" },
       el("span", { className: "num", textContent: page.excluded ? "Left out" : `Page ${number}` }),
-      el("span", { textContent: `Load ${page.batch} · ${page.side}` }));
+      el("span", { textContent: page.photo ? `Photo ${page.batch}` : `Load ${page.batch} · ${page.side}` }));
 
     const actions = el("div", { className: "actions" },
       button("↺", "Rotate left", () => rotate(page.id, 270)),
@@ -361,6 +371,7 @@ function addDrag(card, doc) {
 // ------------------------------------------------------------ actions
 
 async function act(fn) {
+  lastError = "";
   try {
     await flushMeta();
     state = await fn();
@@ -373,6 +384,7 @@ async function act(fn) {
 }
 
 function showError(text) {
+  lastError = text;  // kept, so the refresh after a failure doesn't wipe it
   $("status").className = "status error";
   $("status").textContent = text;
 }
@@ -397,6 +409,49 @@ function poll() {
 $("scan-new").addEventListener("click", () => act(() => post("/api/scan", { ...scanSettings(), into: "new" })));
 $("scan-more").addEventListener("click", () => act(() => post("/api/scan", { ...scanSettings(), into: "current" })));
 $("split").addEventListener("change", () => render());
+
+// A phone photo is shrunk to about 3000 pixels before it is sent: quicker over a slow link,
+// turned upright by the browser, and a JPEG even when the phone saved HEIC.
+async function shrinkPhoto(file) {
+  try {
+    const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+    const scale = Math.min(1, 3000 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    return await new Promise((resolve) => canvas.toBlob((b) => resolve(b || file), "image/jpeg", 0.9));
+  } catch {
+    return file;  // the browser can't read it; let the server try
+  }
+}
+
+async function sendPhotos(files) {
+  let failed = "";
+  for (const [i, file] of files.entries()) {
+    photoBusy = files.length > 1 ? `Processing photo ${i + 1} of ${files.length}…` : "Processing the photo…";
+    render();
+    const form = new FormData();
+    form.append("photo", await shrinkPhoto(file), "photo.jpg");
+    form.append("into", i === 0 ? photoInto : "current");  // several pictures make one document
+    form.append("mode", $("mode").value);
+    await act(() => api("/api/photo", { method: "POST", body: form }));
+    failed = lastError || failed;
+  }
+  photoBusy = "";
+  lastError = failed;
+  render();
+}
+
+for (const [id, into] of [["photo-new", "new"], ["photo-more", "current"]]) {
+  $(id).addEventListener("click", () => { photoInto = into; $("photo-input").click(); });
+}
+$("photo-input").addEventListener("change", (e) => {
+  const files = [...e.target.files];
+  e.target.value = "";  // so the same picture can be chosen again
+  if (files.length) sendPhotos(files);
+});
 $("new-doc").addEventListener("click", () => act(() => post("/api/docs")));
 $("send-all").addEventListener("click", () => act(() => post("/api/send-all")));
 $("clear-finished").addEventListener("click", () => act(() => post("/api/docs/clear-finished")));

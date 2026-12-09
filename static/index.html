@@ -41,12 +41,18 @@
       <label>New documents <select id="split"></select></label>
       <button id="scan-new" class="primary">Scan as new document</button>
       <button id="scan-more">Scan more into this document</button>
+      <button id="photo-new" title="Take a photo of a page, or pick a picture">Photo as new document</button>
+      <button id="photo-more" hidden>Add a photo to this document</button>
+      <input id="photo-input" type="file" accept="image/*" capture="environment" multiple hidden>
     </div>
     <div id="status" class="status" aria-live="polite"></div>
 
     <div id="empty" class="empty">
       <p>Load the pages into the feeder as normal, then press <strong>Scan as new document</strong>.
       Scan Station turns them the right way up.</p>
+      <p>No scanner handy? <strong>Photo as new document</strong> takes a picture of a page with
+      your phone's camera (on a computer, it picks a picture). Lay the page on something darker
+      than the paper and Scan Station finds its edges, squares it up and whitens the paper.</p>
       <p class="muted">A long document can go through in several loads: scan the first, then
       <strong>Scan more</strong> for the rest. For a pile of documents, set
       <strong>New documents</strong>: one per sheet (or per 2, 3 or 4) when they are all the

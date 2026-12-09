@@ -195,6 +195,52 @@ def main():
     check(len(get("/api/state")["docs"]) == before, "no empty document left behind")
     check(not get("/api/scanner")["found"], "scanner check reports none")
 
+    # ---- photos: a picture of a page instead of a scan, with no scanner at all
+    import io
+    from PIL import Image
+    sys.path.insert(0, str(ROOT / "tools"))
+    import fake_photo
+
+    def photo(into, data):
+        return client.post("/api/photo", base_url=base, content_type="multipart/form-data",
+                           data={"photo": (io.BytesIO(data), "photo.jpg"), "into": into, "mode": "Color"})
+
+    before = len(get("/api/state")["docs"])
+    r = photo("new", fake_photo.photo_jpeg())
+    check(r.status_code == 200, f"photo accepted with no scanner {r.get_json().get('error', '')}")
+    state = r.get_json()
+    doc = next(d for d in state["docs"] if d["id"] == state["current"])
+    check(len(state["docs"]) == before + 1 and len(doc["pages"]) == 1, "photo made a new document")
+    check("edges" not in state["scan"]["message"], f"the sheet's edges found: {state['scan']['message']}")
+    page = doc["pages"][0]
+    w, h = page["size"]
+    check(page["photo"] and 1.3 < h / w < 1.5, f"sheet flattened to an upright A4 shape ({w}x{h})")
+    with Image.open(data / "draft" / page["id"] / "original.png") as img:
+        rgb = img.convert("RGB")
+        top = rgb.crop((0, 0, w, h // 8)).resize((1, 1), Image.BOX).getpixel((0, 0))
+        paper = rgb.crop((w // 20, h * 9 // 10, w // 6, h * 19 // 20)).resize((1, 1), Image.BOX).getpixel((0, 0))
+    check(top[2] - top[0] > 25, f"right way up: the blue heading is at the top {top}")
+    check(min(paper) > 225 and max(paper) - min(paper) < 15, f"paper evened out to white, not warm or shadowed {paper}")
+
+    r = photo("current", fake_photo.photo_jpeg(flat=True))
+    state = r.get_json()
+    doc = next(d for d in state["docs"] if d["id"] == state["current"])
+    check(r.status_code == 200 and len(doc["pages"]) == 2, "second photo added to the same document")
+    check("whole photo is kept" in state["scan"]["message"], "page filling the photo kept whole, and said so")
+    r = photo("new", b"not a picture")
+    check(r.status_code == 400 and "picture" in r.get_json()["error"], "a file that isn't a picture refused clearly")
+    check(post(f"/api/pages/{page['id']}/rotate", {"degrees": 90}).status_code == 200, "photo page rotates")
+    check(post(f"/api/docs/{doc['id']}/send").status_code == 200, "photo document sent")
+    for _ in range(120):
+        sent = next(d for d in get("/api/state")["docs"] if d["id"] == doc["id"])
+        if sent["status"] in ("done", "rejected", "failed"):
+            break
+        time.sleep(0.5)
+    check(sent["status"] == "done", f"photo document filed: {sent['message']}")
+    pdf = FakePaperless.uploads[-1]
+    check(b"%PDF" in pdf and pdf.count(b"/Type /Page") - pdf.count(b"/Type /Pages") == 2,
+          "PDF of the two photo pages uploaded")
+
     server.shutdown()
     print("PASS")
 
