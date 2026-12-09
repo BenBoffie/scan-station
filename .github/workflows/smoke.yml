@@ -23,6 +23,8 @@ jobs:
           pip install -r requirements-web.txt
       - name: Smoke test (token from the environment)
         run: python tools/smoke_test.py
+      - name: Server mode (login) test
+        run: python tools/server_test.py
       - name: Data goes in ~/.local/share on Linux
         run: python -c "import app, pathlib; assert app.DATA == pathlib.Path.home() / '.local/share/scan-station', app.DATA"
       - name: Smoke test (token in a throwaway GNOME keyring)
@@ -49,3 +51,41 @@ jobs:
           python-version: "3.14"
       - run: pip install -r requirements-web.txt
       - run: python tools/smoke_test.py
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install requests
+      - name: Build the image
+        run: docker build -t scan-station:test .
+      - name: Refuses to start without a password
+        run: |
+          if docker run --rm scan-station:test; then echo "started with no password"; exit 1; fi
+      - name: Run it with the stand-in scanner
+        run: |
+          printf 'container-test-password' > $RUNNER_TEMP/password
+          chmod 644 $RUNNER_TEMP/password
+          docker run -d --name scan -p 8765:8765 \
+            -v "$PWD/tools:/tools:ro" -v "$RUNNER_TEMP/password:/run/secrets/password:ro" \
+            -e SCANSTATION_SCANIMAGE=/tools/fake_scanimage.py \
+            -e SCANSTATION_PASSWORD_FILE=/run/secrets/password \
+            -e SCANSTATION_TOKEN=0123456789abcdef0123456789abcdef \
+            -e SCANSTATION_PAPERLESS_URL=http://127.0.0.1:9 \
+            -e FAKE_KINDS=text,blank,text,blank \
+            scan-station:test
+      - name: Login, scan and logout tests against the container
+        run: python tools/server_test.py --url http://127.0.0.1:8765 --password container-test-password
+      - name: SANE is in the image
+        run: docker exec scan scanimage --version
+      - name: Becomes healthy
+        run: |
+          for i in $(seq 1 30); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' scan)" = healthy ] && exit 0; sleep 3
+          done
+          docker inspect -f '{{json .State.Health}}' scan; exit 1
+      - if: failure()
+        run: docker logs scan

@@ -1,0 +1,21 @@
+# Example: Scan Station beside Paperless-ngx. Copy into your stack and adjust.
+# The password and token come from variables (Portainer stack variables, or an .env file).
+services:
+  scan-station:
+    image: ghcr.io/benboffie/scan-station:latest
+    container_name: scan-station
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    environment:
+      # Paperless's address as Scan Station reaches it. In the same stack, use its service name.
+      SCANSTATION_PAPERLESS_URL: http://paperless:8000
+      SCANSTATION_TOKEN: ${PAPERLESS_TOKEN}
+      SCANSTATION_PASSWORD: ${SCANSTATION_PASSWORD}
+      # Set to 1 when you reach it over HTTPS (a reverse proxy), so the login cookie is HTTPS only.
+      SCANSTATION_HTTPS: "0"
+    volumes:
+      - ./scan-station:/data
+    devices:
+      # A USB scanner plugged into this server. Leave out for a network scanner.
+      - /dev/bus/usb:/dev/bus/usb

@@ -5,6 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Scan Station for Paperless-ngx</title>
 <link rel="stylesheet" href="/static/style.css">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch.png">
+<meta name="theme-color" content="#161615">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 </head>
 <body>
 <header>
@@ -13,6 +19,7 @@
   <span id="untested" class="badge" hidden title="Scan Station has only been tested with the Canon DR-C125">Untested scanner: it may not work.
     <a href="https://github.com/BenBoffie/scan-station/issues" target="_blank" rel="noopener">Report how it goes</a></span>
   <button id="open-settings" class="header-button">Settings</button>
+  <form id="logout" method="post" action="/logout" hidden><button class="header-button logout">Log out</button></form>
 </header>
 
 <main>

@@ -27,6 +27,10 @@ async function api(path, options = {}) {
     ...options,
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
+  if (resp.status === 401) {  // server mode: the login has expired
+    location.href = "/login";
+    return new Promise(() => {});
+  }
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status})`);
   return data;
@@ -708,6 +712,10 @@ $("s-reset").addEventListener("click", async () => {
   if (settings && (!settings.values.paperless_url || !settings.token_saved)) openSettings(true);
   else loadMeta();
   checkScanner();
+  $("logout").hidden = !(settings && settings.login);
+  if ("serviceWorker" in navigator && window.isSecureContext) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
 })();
 
 // ------------------------------------------------------------ scanner

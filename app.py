@@ -8,6 +8,8 @@ API token is read from the system's secret store on each upload and is never wri
 or sent to the browser.
 """
 
+import hashlib
+import hmac
 import io
 import json
 import os
@@ -22,7 +24,7 @@ from pathlib import Path
 
 import img2pdf
 import requests
-from flask import Flask, abort, jsonify, request, send_file, send_from_directory
+from flask import Flask, abort, jsonify, redirect, request, send_file, send_from_directory, session
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
 import sys
@@ -56,9 +58,20 @@ BUILT_IN = json.loads((HERE / "config.json").read_text())
 PROFILE = {}  # the profile of the scanner in use (see scanners.py); its settings sit under the user's
 
 
+def env_secret(name):
+    """A value from NAME, or from the file NAME_FILE points to (Docker and Podman secrets)."""
+    path = os.environ.get(f"{name}_FILE")
+    if path:
+        return Path(path).read_text().strip()
+    return os.environ.get(name, "").strip()
+
+
 def base_config():
     """Built-in settings with the current scanner's profile: what Reset goes back to."""
-    return merge(BUILT_IN, PROFILE.get("settings", {}))
+    config = merge(BUILT_IN, PROFILE.get("settings", {}))
+    if os.environ.get("SCANSTATION_PAPERLESS_URL"):
+        config["paperless_url"] = os.environ["SCANSTATION_PAPERLESS_URL"].strip()
+    return config
 
 
 def load_config():
@@ -615,7 +628,8 @@ def run_scan(settings):
 # The token lives in the system's secret store: the macOS Keychain through /usr/bin/security,
 # or on Linux the Secret Service (GNOME Keyring, KWallet) through secret-tool. It reaches each
 # tool on standard input, so it never shows in the process list, and is never written to a file.
-# SCANSTATION_TOKEN overrides both, for machines with no secret store (and for tests).
+# SCANSTATION_TOKEN (or SCANSTATION_TOKEN_FILE) overrides both, for containers and machines
+# with no secret store, and for tests.
 
 MAC = sys.platform == "darwin"
 TOKEN_STORE = "macOS Keychain" if MAC else "system keyring"
@@ -635,7 +649,7 @@ def _secret_keys():
 
 def token_saved():
     """True if a token is saved (on the Mac, reads the item's attributes, not the secret)."""
-    if os.environ.get("SCANSTATION_TOKEN"):
+    if env_secret("SCANSTATION_TOKEN"):
         return True
     if MAC:
         out = subprocess.run(
@@ -670,8 +684,8 @@ def save_token(value):
 
 
 def token():
-    if os.environ.get("SCANSTATION_TOKEN"):
-        return os.environ["SCANSTATION_TOKEN"].strip()
+    if env_secret("SCANSTATION_TOKEN"):
+        return env_secret("SCANSTATION_TOKEN")
     if MAC:
         out = subprocess.run(
             ["/usr/bin/security", "find-generic-password", "-s", CONFIG["keychain_service"],
@@ -890,16 +904,116 @@ def ok():
 
 ALLOWED_HOSTS = {f"127.0.0.1:{CONFIG['port']}", f"localhost:{CONFIG['port']}"}
 
+# Server mode (the container): SCANSTATION_HOST makes the app listen on the network, so any
+# device can use it, behind a password. Without SCANSTATION_HOST it only answers this computer.
+SERVER = bool(os.environ.get("SCANSTATION_HOST"))
+PASSWORD = env_secret("SCANSTATION_PASSWORD") if SERVER else ""
+# For a reverse proxy that already asks for a login (Authelia, Authentik and the like).
+LOGIN = SERVER and os.environ.get("SCANSTATION_NO_LOGIN") != "1"
+OPEN_PATHS = {"/login", "/api/health", "/manifest.webmanifest", "/sw.js", "/static/style.css"}
+_failures = []  # times of recent wrong passwords, for slowing down guessing
+MAX_FAILURES, FAILURE_WINDOW = 10, 600
+
+
+def session_key():
+    """A random key for signing login cookies, made once and kept in the data folder."""
+    path = DATA / ".session_key"
+    DATA.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        path.write_bytes(os.urandom(32))
+        path.chmod(0o600)
+    return path.read_bytes()
+
+
+def password_mark():
+    """Ties a login to the current password, so changing the password signs everyone out."""
+    return hmac.new(app.secret_key, PASSWORD.encode(), hashlib.sha256).hexdigest()[:16]
+
+
+if SERVER:
+    app.secret_key = session_key()
+    app.config.update(SESSION_COOKIE_NAME="scanstation", SESSION_COOKIE_HTTPONLY=True,
+                      SESSION_COOKIE_SAMESITE="Lax",
+                      SESSION_COOKIE_SECURE=os.environ.get("SCANSTATION_HTTPS") == "1",
+                      PERMANENT_SESSION_LIFETIME=30 * 24 * 3600)
+
+
+def public_host():
+    """The host name the browser used, as a reverse proxy passes it on."""
+    return request.headers.get("X-Forwarded-Host", request.host).split(",")[0].strip()
+
 
 @app.before_request
-def local_only():
-    # Refuse requests addressed to any other host name (DNS rebinding), and cross-site
-    # POSTs from other web pages, which browsers send without asking first.
-    if request.host not in ALLOWED_HOSTS:
-        abort(403)
+def guard():
     origin = request.headers.get("Origin")
-    if request.method != "GET" and origin and origin.split("//", 1)[-1] not in ALLOWED_HOSTS:
+    if not SERVER:
+        # Refuse requests addressed to any other host name (DNS rebinding), and cross-site
+        # POSTs from other web pages, which browsers send without asking first.
+        if request.host not in ALLOWED_HOSTS:
+            abort(403)
+        if request.method != "GET" and origin and origin.split("//", 1)[-1] not in ALLOWED_HOSTS:
+            abort(403)
+        return None
+    # Server mode: changes only from this app's own pages, and only once logged in.
+    if request.method not in ("GET", "HEAD") and origin and origin.split("//", 1)[-1] != public_host():
         abort(403)
+    if not LOGIN or request.path in OPEN_PATHS or request.path.startswith("/static/icons/"):
+        return None
+    if session.get("ok") == password_mark():
+        return None
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "Please log in again"}), 401
+    return redirect("/login")
+
+
+@app.get("/api/health")
+def health():
+    return jsonify({"ok": True})
+
+
+@app.get("/login")
+def login_page():
+    if not LOGIN:
+        return redirect("/")
+    return send_from_directory(HERE / "static", "login.html")
+
+
+@app.post("/login")
+def login():
+    if not LOGIN:
+        return redirect("/")
+    now = time.time()
+    _failures[:] = [f for f in _failures if now - f < FAILURE_WINDOW]
+    if len(_failures) >= MAX_FAILURES:
+        return redirect("/login?wait=1")
+    given = request.form.get("password", "")
+    if not hmac.compare_digest(given.encode(), PASSWORD.encode()):
+        _failures.append(now)
+        time.sleep(1)
+        return redirect("/login?wrong=1")
+    session.clear()
+    session.permanent = True
+    session["ok"] = password_mark()
+    return redirect("/")
+
+
+@app.post("/logout")
+def logout():
+    session.clear()
+    return redirect("/login" if LOGIN else "/")
+
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    return send_from_directory(HERE / "static", "manifest.webmanifest",
+                               mimetype="application/manifest+json")
+
+
+@app.get("/sw.js")
+def service_worker():
+    resp = send_from_directory(HERE / "static", "sw.js", mimetype="text/javascript")
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
 
 
 @app.errorhandler(409)
@@ -1328,7 +1442,8 @@ def write_overrides(overrides):
 def get_settings():
     return jsonify({"values": settings_values(CONFIG), "defaults": settings_values(base_config()),
                     "token_saved": token_saved(), "token_store": TOKEN_STORE,
-                    "token_from_env": bool(os.environ.get("SCANSTATION_TOKEN"))})
+                    "token_from_env": bool(env_secret("SCANSTATION_TOKEN")),
+                    "server": SERVER, "login": LOGIN})
 
 
 @app.post("/api/settings")
@@ -1438,7 +1553,14 @@ if __name__ == "__main__":
         fcntl.flock(_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         sys.exit("Scan Station is already running (the Mac app or another browser copy).")
+    if SERVER and LOGIN and not PASSWORD:
+        sys.exit("Set SCANSTATION_PASSWORD (or SCANSTATION_PASSWORD_FILE) for the login, or "
+                 "SCANSTATION_NO_LOGIN=1 if a reverse proxy already asks for one.")
     recheck_stalled()
     if any(d["status"] == "processing" for d in state["docs"]):
         start_worker()
-    app.run(host="127.0.0.1", port=CONFIG["port"], threaded=True)
+    host = os.environ.get("SCANSTATION_HOST", "127.0.0.1") if SERVER else "127.0.0.1"
+    if SERVER:
+        print(f"Scan Station listening on {host}:{CONFIG['port']}"
+              + ("" if LOGIN else " with no login (SCANSTATION_NO_LOGIN=1)"), flush=True)
+    app.run(host=host, port=CONFIG["port"], threaded=True)

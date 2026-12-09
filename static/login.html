@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Log in: Scan Station for Paperless-ngx</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch.png">
+<meta name="theme-color" content="#161615">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="login-page">
+<form class="login" method="post" action="/login">
+  <img src="/static/icons/icon-192.png" alt="" width="72" height="72">
+  <h1>Scan Station</h1>
+  <p class="muted">for Paperless-ngx</p>
+  <p id="message" class="error" aria-live="polite"></p>
+  <label>Password <input name="password" type="password" autocomplete="current-password" autofocus required></label>
+  <button class="primary" type="submit">Log in</button>
+</form>
+<script>
+  const q = new URLSearchParams(location.search);
+  document.getElementById("message").textContent =
+    q.has("wait") ? "Too many wrong passwords. Wait ten minutes and try again."
+    : q.has("wrong") ? "That password is not right." : "";
+</script>
+</body>
+</html>
