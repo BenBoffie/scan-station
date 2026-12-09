@@ -6,7 +6,9 @@ send each document to Paperless as one PDF. No vendor scanning software: it driv
 scanner through [SANE](http://www.sane-project.org/), which supports many scanners that have
 no current Mac driver.
 
-On a Mac it is an app in its own window. On Linux it runs in your browser.
+On a Mac it is an app in its own window. On Linux it runs in your browser. It can also run as
+a container beside Paperless, with a login, so any phone or computer on your network can use it
+(and install it like an app).
 
 Scan Station is an independent companion app. It is not made by or affiliated with the
 Paperless-ngx project.
@@ -109,6 +111,62 @@ Paperless does the text recognition; Scan Station sends the page images in a PDF
    `SCANSTATION_TOKEN=your-token ./scan-station`.
 
 Settings and documents are kept in `~/.local/share/scan-station/` on Linux.
+
+## Run it in a container (Docker or Podman)
+
+The container runs the browser version on your server, behind a password, so you can use it
+from any device on your network. The scanner plugs into the server (or is a network scanner).
+
+1. Add the service to your Paperless stack. [`compose.example.yaml`](compose.example.yaml) is a
+   starting point:
+
+   ```yaml
+   scan-station:
+     image: ghcr.io/benboffie/scan-station:latest
+     restart: unless-stopped
+     ports:
+       - "8765:8765"
+     environment:
+       SCANSTATION_PAPERLESS_URL: http://paperless:8000
+       SCANSTATION_TOKEN: ${PAPERLESS_TOKEN}
+       SCANSTATION_PASSWORD: ${SCANSTATION_PASSWORD}
+     volumes:
+       - ./scan-station:/data
+     devices:
+       - /dev/bus/usb:/dev/bus/usb
+   ```
+
+2. Set `PAPERLESS_TOKEN` (from Paperless: your name at the top right, then *My Profile*) and a
+   `SCANSTATION_PASSWORD` of your choice, as stack variables or in an `.env` file.
+3. Open `http://your-server:8765`, log in, and check the scanner shows as ready.
+
+| Variable | What it does |
+| --- | --- |
+| `SCANSTATION_PASSWORD` | The login password. Required. `SCANSTATION_PASSWORD_FILE` reads it from a file (Docker secrets) |
+| `SCANSTATION_TOKEN` | Your Paperless API token. `SCANSTATION_TOKEN_FILE` reads it from a file |
+| `SCANSTATION_PAPERLESS_URL` | Paperless's address as the container reaches it. Can also be set in Settings |
+| `SCANSTATION_HTTPS` | `1` when you reach it over HTTPS, so the login cookie is only sent over HTTPS |
+| `SCANSTATION_NO_LOGIN` | `1` turns the login off, only for a reverse proxy that already asks for one |
+
+**Keep it on your own network.** Anyone who logs in can scan and upload to your Paperless with
+your token. Reach it from outside through a VPN (Tailscale, WireGuard) or a reverse proxy with
+HTTPS, never by opening the port to the internet. Ten wrong passwords in ten minutes pause
+logins for a while.
+
+**Install it on your phone or computer:** open it in the browser and choose *Add to Home Screen*
+(Safari on iPhone) or *Install app* (Chrome, Edge). Browsers only offer this over HTTPS, so it
+needs a reverse proxy or Tailscale's HTTPS, not a plain `http://` address.
+
+**The scanner:** a USB scanner must be plugged into the server and passed through with
+`devices`. Check it is seen with `docker exec scan-station scanimage -L`. If it is listed on the
+server but not in the container, it is usually permissions: the container runs as user 1000 in
+the `scanner` and `lp` groups, and the USB device on the server must be readable by one of
+those. Adding `group_add: ["<the device's group id>"]`, or as a last resort `user: "0:0"`, fixes
+it. Network scanners that use eSCL or WSD (most recent network printers and scanners) are found
+through `sane-airscan`, which is included. Like everything but the DR-C125, these are untested.
+
+**Data:** documents waiting to upload, settings and the login key live in `/data`. If you bind a
+folder there, it must be writable by user 1000 (or set `user:` to match the folder's owner).
 
 ## Using it
 
