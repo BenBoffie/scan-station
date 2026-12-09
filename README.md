@@ -8,6 +8,15 @@ no current Mac driver.
 
 On a Mac it is an app in its own window. On Linux it runs in your browser.
 
+![Three bills scanned in one go, one per sheet, with the blank backs left out](docs/screenshots/main.png)
+
+<p>
+<img src="docs/screenshots/page.png" width="49%" alt="A page opened full size, with crop and rotate">
+<img src="docs/screenshots/settings.png" width="49%" alt="Settings: Paperless address, token and scanner choice">
+</p>
+
+*Screenshots use made-up documents (`python tools/demo.py` runs the same demo).*
+
 **Scanners:** any scanner SANE supports can be used, but **only the Canon DR-C125 has been
 tested** (on an Apple silicon Mac). Every other scanner is marked *untested* in the app: it
 should scan, but it might not work, or might need settings changed (see

@@ -6,7 +6,8 @@ Use: SCANSTATION_SCANIMAGE=tools/fake_scanimage.py SCANSTATION_DATA=/tmp/scan-te
 FAKE_DEVICES picks the scanners it pretends to be, comma separated, from the option lists in
 tools/sane_samples: canon_dr (the default), fujitsu, epson_flatbed. Like the real scanimage,
 it lists them with -L, prints their options with -A, and refuses options a scanner lacks.
-FAKE_KINDS picks the pages (text, bleed, oneline, blank), comma separated, in feed order.
+FAKE_KINDS picks the pages, comma separated, in feed order: test pages (text, bleed, oneline,
+blank) or made-up documents for screenshots (invoice, water, policy).
 """
 import os
 import random
@@ -66,13 +67,70 @@ for opt in ("--source", "--mode"):
 
 from PIL import Image, ImageDraw, ImageFont  # after the checks, so -L and -A stay quick
 
+
+def font(size, bold=False):
+    """A real font if there is one (macOS, then common Linux paths), for realistic demo pages."""
+    names = (["/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"]
+             if bold else ["/System/Library/Fonts/Supplemental/Arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"])
+    for name in names:
+        if os.path.exists(name):
+            return ImageFont.truetype(name, size)
+    return ImageFont.load_default(size=size)
+
+
+# Made-up companies for demo pages (screenshots), clearly fictional.
+DEMO = {
+    "invoice": ("Acme Energy", (232, 118, 34), "Tax invoice", [
+        ("Account number", "4410 2207 18"), ("Billing period", "1 Oct to 31 Oct 2026"),
+        ("Supply address", "12 Example Street, Sampleton"), ("Usage", "412 kWh"),
+        ("Supply charge", "$31.20"), ("Usage charge", "$118.45"), ("GST", "$14.97")], "Total due  $164.62"),
+    "water": ("Example Water Co", (32, 120, 190), "Water account", [
+        ("Customer number", "88 2190 4471"), ("Reading date", "14 November 2026"),
+        ("Water used", "38 kL"), ("Service charge", "$62.10"), ("Usage charge", "$71.44")], "Amount due  $133.54"),
+    "policy": ("Sample Insurance", (46, 140, 90), "Renewal notice", [
+        ("Policy", "Home and contents"), ("Policy number", "SI-55120983"),
+        ("Period of cover", "1 Jan 2027 to 1 Jan 2028"), ("Sum insured", "$420,000")], "Annual premium  $1,284.00"),
+}
+
+
+def demo_page(kind, n):
+    name, colour, title, rows, total = DEMO[kind]
+    img = Image.new("RGB", (2480, 3508), (250, 250, 247))
+    d = ImageDraw.Draw(img)
+    d.rectangle((0, 0, 2480, 330), fill=colour)
+    d.text((180, 105), name, font=font(110, True), fill=(255, 255, 255))
+    d.text((180, 470), title, font=font(96, True), fill=(30, 30, 30))
+    d.text((180, 620), "Issued 18 November 2026", font=font(48), fill=(90, 90, 90))
+    y = 820
+    for label, value in rows:
+        d.text((180, y), label, font=font(52), fill=(70, 70, 70))
+        d.text((1300, y), value, font=font(52), fill=(25, 25, 25))
+        d.line((180, y + 95, 2300, y + 95), fill=(215, 215, 210), width=3)
+        y += 150
+    d.rectangle((180, y + 60, 2300, y + 260), fill=tuple(min(255, c + 150) for c in colour))
+    d.text((240, y + 105), total, font=font(78, True), fill=(20, 20, 20))
+    for i in range(12):
+        d.text((180, y + 420 + i * 72), "This is a made-up document for Scan Station's screenshots. "[: 40 + (i * 7) % 20],
+               font=font(40), fill=(120, 120, 120))
+    return img
+
+
 pattern = values["--batch"]
 mode = values.get("--mode", "Lineart")
-font = ImageFont.load_default(size=40)
+small = ImageFont.load_default(size=40)
 kinds = os.environ.get("FAKE_KINDS", "text,bleed,oneline,blank,text,blank").split(",")
 if "--batch-count" in values:
     kinds = kinds[: int(values["--batch-count"])]
 for n, kind in enumerate(kinds, 1):
+    if kind in DEMO:
+        img = demo_page(kind, n)
+        if key == "canon_dr":
+            img = img.rotate(180)  # the DR-C125 delivers pages upside down; its profile turns them back
+        if mode != "Color":
+            img = img.convert("L")
+        img.save(pattern % n)
+        time.sleep(0.4)
+        continue
     img = Image.new("L", (2480, 3508), 250)
     d = ImageDraw.Draw(img)
     rnd = random.Random(n)
@@ -82,12 +140,12 @@ for n, kind in enumerate(kinds, 1):
     if kind == "text":
         d.text((250, 250), f"Test invoice, sheet {n}", font=ImageFont.load_default(size=90), fill=20)
         for i in range(40):
-            d.text((250, 450 + i * 70), "Lorem ipsum dolor sit amet consectetur adipiscing elit sed do", font=font, fill=30)
+            d.text((250, 450 + i * 70), "Lorem ipsum dolor sit amet consectetur adipiscing elit sed do", font=small, fill=30)
     elif kind == "bleed":
         for i in range(40):
-            d.text((250, 450 + i * 70), "show-through from the other side of the paper", font=font, fill=215)
+            d.text((250, 450 + i * 70), "show-through from the other side of the paper", font=small, fill=215)
     elif kind == "oneline":
-        d.text((250, 1600), "Signed: B.", font=font, fill=25)
+        d.text((250, 1600), "Signed: B.", font=small, fill=25)
     if mode == "Color":
         img = img.convert("RGB")
     img.save(pattern % n)
