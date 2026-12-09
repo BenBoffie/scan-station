@@ -29,7 +29,7 @@ ENV SCANSTATION_HOST=0.0.0.0 \
 VOLUME /data
 EXPOSE 8765
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/health', timeout=4)"
+  CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/api/health' % os.environ.get('SCANSTATION_PORT', '8765'), timeout=4)"
 
 LABEL org.opencontainers.image.title="Scan Station for Paperless-ngx" \
       org.opencontainers.image.source="https://github.com/BenBoffie/scan-station" \

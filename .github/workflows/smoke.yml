@@ -25,6 +25,8 @@ jobs:
         run: python tools/smoke_test.py
       - name: Server mode (login) test
         run: python tools/server_test.py
+      - name: Code review checks
+        run: python tools/review_test.py
       - name: Data goes in ~/.local/share on Linux
         run: python -c "import app, pathlib; assert app.DATA == pathlib.Path.home() / '.local/share/scan-station', app.DATA"
       - name: Smoke test (token in a throwaway GNOME keyring)
@@ -51,6 +53,7 @@ jobs:
           python-version: "3.14"
       - run: pip install -r requirements-web.txt
       - run: python tools/smoke_test.py
+      - run: python tools/review_test.py
 
   container:
     runs-on: ubuntu-latest

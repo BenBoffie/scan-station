@@ -90,7 +90,12 @@ const scanSettings = () => ({
 
 // ------------------------------------------------------------ rendering
 
+let wasScanning = false;
+
 function render() {
+  // When a scan ends, look at the scanner again (not during it: a busy one may not list).
+  if (wasScanning && !state.scan.running) checkScanner();
+  wasScanning = state.scan.running;
   const doc = currentDoc();
   const scan = state.scan;
 
@@ -174,7 +179,7 @@ function renderDetails(doc) {
   $("count").textContent = editable
     ? (doc.pages.length ? `${plural(n, "page")} will be uploaded${left ? `, ${left} left out` : ""}.` : "No pages yet.")
     : "";
-  $("send").disabled = n === 0 || (state.scan.running && doc.id === state.current);
+  $("send").disabled = n === 0 || (state.scan.running && doc.id === state.scan.target);
   $("discard").hidden = false;
 
   if (shownDocId !== doc.id) {  // only overwrite the form when switching documents
@@ -639,7 +644,10 @@ function fillSettings(s) {
   }
   $("s-token").value = "";
   $("s-store").textContent = s.token_store;
-  $("s-token-state").textContent = s.token_from_env ? "Using the token from SCANSTATION_TOKEN."
+  $("s-paperless_url").readOnly = !!s.paperless_url_from_env;
+  $("s-paperless_url").title = s.paperless_url_from_env ? "Set by SCANSTATION_PAPERLESS_URL" : "";
+  $("s-token-state").textContent = s.token_problem ? s.token_problem
+    : s.token_from_env ? "Using the token from SCANSTATION_TOKEN."
     : s.token_saved ? `A token is saved in the ${s.token_store}.` : "No token saved yet.";
   $("s-token-state").className = "hint " + (s.token_saved ? "ok" : "bad");
 }
@@ -725,6 +733,7 @@ $("s-reset").addEventListener("click", async () => {
 let scanner = { devices: [] };
 
 async function checkScanner() {
+  if (state.scan && state.scan.running) return;
   scanner = await api("/api/scanner").catch(() => ({ found: false, detail: "Could not check", devices: [] }));
   $("scanner").textContent = scanner.found ? `Ready: ${scanner.detail}` : scanner.detail;
   $("scanner").className = scanner.found ? "muted" : "error";

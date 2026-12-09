@@ -62,7 +62,11 @@ def env_secret(name):
     """A value from NAME, or from the file NAME_FILE points to (Docker and Podman secrets)."""
     path = os.environ.get(f"{name}_FILE")
     if path:
-        return Path(path).read_text().strip()
+        try:
+            return Path(path).read_text().strip()
+        except OSError as exc:
+            raise RuntimeError(f"{name}_FILE points to {path}, which cannot be read "
+                               f"({exc.strerror})") from None
     return os.environ.get(name, "").strip()
 
 
@@ -85,6 +89,7 @@ def load_config():
 
 
 CONFIG = load_config()
+config_lock = threading.Lock()
 CONFIG["port"] = int(os.environ.get("SCANSTATION_PORT", CONFIG["port"]))
 
 
@@ -164,7 +169,13 @@ def save_state():
 
 
 state = load_state()
-scan_status = {"running": False, "pages": 0, "message": "", "error": ""}
+# "target" is the document a running scan fills, fixed when it starts (not whatever is
+# selected when it ends).
+scan_status = {"running": False, "pages": 0, "message": "", "error": "", "target": None}
+
+
+def scanning_into(doc):
+    return scan_status["running"] and doc["id"] == scan_status["target"]
 
 
 def page_dir(page_id):
@@ -431,10 +442,14 @@ def ingest(png_path, batch, settings, side):
 # ---------------------------------------------------------------- scanner
 
 def reload_config():
-    port = CONFIG["port"]
-    CONFIG.clear()
-    CONFIG.update(load_config())
-    CONFIG["port"] = port
+    """Reload settings in place without a moment where CONFIG is empty: the scan thread reads
+    it without the lock. Keys are replaced first; any that went away are dropped after."""
+    fresh = load_config()
+    fresh["port"] = CONFIG["port"]
+    with config_lock:
+        CONFIG.update(fresh)
+        for key in [k for k in CONFIG if k not in fresh]:
+            del CONFIG[key]
 
 
 def find_device():
@@ -511,8 +526,10 @@ def place_pages(pages, into, split, pages_per_sheet):
     """
     if not pages:
         return []
+    target = next((d for d in state["docs"] if d["id"] == scan_status["target"]
+                   and d["status"] in ("draft", "failed")), None)
     if into == "current":
-        doc = current_doc()
+        doc = target or current_doc()
         doc["pages"] += pages
         return [doc["number"]]
     sheets = [pages[i:i + pages_per_sheet] for i in range(0, len(pages), pages_per_sheet)]
@@ -536,7 +553,7 @@ def place_pages(pages, into, split, pages_per_sheet):
         chunks = [pages[i:i + size] for i in range(0, len(pages), size)]
     if not chunks:
         return []
-    first = current_doc(create=False)
+    first = target
     docs = []
     for chunk in chunks:
         if first is not None and not first["pages"] and not docs:
@@ -647,8 +664,19 @@ def _secret_keys():
     return ["service", CONFIG["keychain_service"], "account", CONFIG["keychain_account"]]
 
 
+def token_problem():
+    """Why the token from the environment cannot be read, or ""."""
+    try:
+        env_secret("SCANSTATION_TOKEN")
+        return ""
+    except RuntimeError as exc:
+        return str(exc)
+
+
 def token_saved():
     """True if a token is saved (on the Mac, reads the item's attributes, not the secret)."""
+    if token_problem():
+        return False
     if env_secret("SCANSTATION_TOKEN"):
         return True
     if MAC:
@@ -907,7 +935,10 @@ ALLOWED_HOSTS = {f"127.0.0.1:{CONFIG['port']}", f"localhost:{CONFIG['port']}"}
 # Server mode (the container): SCANSTATION_HOST makes the app listen on the network, so any
 # device can use it, behind a password. Without SCANSTATION_HOST it only answers this computer.
 SERVER = bool(os.environ.get("SCANSTATION_HOST"))
-PASSWORD = env_secret("SCANSTATION_PASSWORD") if SERVER else ""
+try:
+    PASSWORD, PASSWORD_PROBLEM = (env_secret("SCANSTATION_PASSWORD") if SERVER else ""), ""
+except RuntimeError as exc:
+    PASSWORD, PASSWORD_PROBLEM = "", str(exc)
 # For a reverse proxy that already asks for a login (Authelia, Authentik and the like).
 LOGIN = SERVER and os.environ.get("SCANSTATION_NO_LOGIN") != "1"
 OPEN_PATHS = {"/login", "/api/health", "/manifest.webmanifest", "/sw.js", "/static/style.css"}
@@ -1079,7 +1110,7 @@ def start_scan():
             return jsonify({"error": "Already scanning"}), 409
         DATA.mkdir(parents=True, exist_ok=True)
         if settings["into"] == "current":
-            current_doc()  # make sure there is a draft to scan into
+            doc = current_doc()  # make sure there is a draft to scan into
         else:  # a fresh document, unless the one on screen is still empty
             doc = current_doc(create=False)
             if doc is None or doc["pages"]:
@@ -1087,7 +1118,7 @@ def start_scan():
                 state["docs"].append(doc)
                 state["current"] = doc["id"]
         save_state()
-        scan_status.update(running=True, pages=0, message="Starting", error="")
+        scan_status.update(running=True, pages=0, message="Starting", error="", target=doc["id"])
     threading.Thread(target=run_scan, args=(settings,), daemon=True).start()
     return jsonify(public_state())
 
@@ -1146,7 +1177,7 @@ def discard(doc_id):
         doc = find_doc(doc_id)
         if doc["status"] in ("queued", "uploading"):
             abort(409, "This document is being sent")
-        if scan_status["running"] and doc["id"] == state["current"]:
+        if scanning_into(doc):
             abort(409, "Wait for the scan to finish")
         remove_page_files(doc)
         state["docs"].remove(doc)
@@ -1162,7 +1193,7 @@ def bulk_discard():
     with lock:
         docs = selected_drafts(request.get_json().get("ids") or [])
         if scan_status["running"]:  # leave the document being scanned into
-            docs = [d for d in docs if d["id"] != state["current"]]
+            docs = [d for d in docs if not scanning_into(d)]
         if not docs:
             return jsonify({"error": "Nothing selected can be discarded"}), 400
         for doc in docs:
@@ -1198,7 +1229,7 @@ def send_all():
         drafts = [d for d in state["docs"] if d["status"] in ("draft", "failed")
                   and any(not p["excluded"] for p in d["pages"])]
         if scan_status["running"]:  # leave the document being scanned into
-            drafts = [d for d in drafts if d["id"] != state["current"]]
+            drafts = [d for d in drafts if not scanning_into(d)]
         if not drafts:
             return jsonify({"error": "Nothing ready to send"}), 400
         for doc in drafts:
@@ -1211,7 +1242,7 @@ def queue(doc):
     editable(doc)
     if not any(not p["excluded"] for p in doc["pages"]):
         abort(409, "This document has no pages to send")
-    if scan_status["running"] and doc["id"] == state["current"]:
+    if scanning_into(doc):
         abort(409, "Wait for the scan to finish")
     doc.update(status="queued", message="Waiting to upload")
     if state["current"] == doc["id"]:
@@ -1252,7 +1283,7 @@ def send_selected():
         docs = [d for d in selected_drafts(request.get_json().get("ids") or [])
                 if any(not p["excluded"] for p in d["pages"])]
         if scan_status["running"]:
-            docs = [d for d in docs if d["id"] != state["current"]]
+            docs = [d for d in docs if not scanning_into(d)]
         if not docs:
             return jsonify({"error": "Nothing selected is ready to send"}), 400
         for doc in docs:
@@ -1366,7 +1397,7 @@ def split(page_id):
     with lock:
         doc, page = find_page(page_id)
         editable(doc)
-        if scan_status["running"] and doc["id"] == state["current"]:
+        if scanning_into(doc):
             abort(409, "Wait for the scan to finish")
         i = doc["pages"].index(page)
         if i == 0:
@@ -1436,10 +1467,7 @@ def write_overrides(overrides):
         tmp.replace(user)
     else:
         user.unlink(missing_ok=True)
-    port = CONFIG["port"]
-    CONFIG.clear()
-    CONFIG.update(load_config())
-    CONFIG["port"] = port
+    reload_config()
     _names["at"] = 0  # names may come from a different Paperless now
 
 
@@ -1447,7 +1475,9 @@ def write_overrides(overrides):
 def get_settings():
     return jsonify({"values": settings_values(CONFIG), "defaults": settings_values(base_config()),
                     "token_saved": token_saved(), "token_store": TOKEN_STORE,
-                    "token_from_env": bool(env_secret("SCANSTATION_TOKEN")),
+                    "token_from_env": not token_problem() and bool(env_secret("SCANSTATION_TOKEN")),
+                    "token_problem": token_problem(),
+                    "paperless_url_from_env": bool(os.environ.get("SCANSTATION_PAPERLESS_URL")),
                     "server": SERVER, "login": LOGIN})
 
 
@@ -1462,6 +1492,12 @@ def set_settings():
         kind, limits = SETTINGS[path]
         if kind == "url":
             value = str(value).strip().rstrip("/")
+            if os.environ.get("SCANSTATION_PAPERLESS_URL"):
+                # Set by whoever runs the container: a login must not be able to point the
+                # token at another server.
+                if value != os.environ["SCANSTATION_PAPERLESS_URL"].strip().rstrip("/"):
+                    return jsonify({"error": "The Paperless address is set by SCANSTATION_PAPERLESS_URL"}), 400
+                continue
             if not re.fullmatch(r"https?://[^\s/]+(/[^\s]*)?", value):
                 return jsonify({"error": "The Paperless address should start with https:// (or http://)"}), 400
         elif kind == "bool":
@@ -1558,6 +1594,10 @@ if __name__ == "__main__":
         fcntl.flock(_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         sys.exit("Scan Station is already running (the Mac app or another browser copy).")
+    if PASSWORD_PROBLEM:
+        sys.exit(PASSWORD_PROBLEM)
+    if token_problem():
+        sys.exit(token_problem())
     if SERVER and LOGIN and not PASSWORD:
         sys.exit("Set SCANSTATION_PASSWORD (or SCANSTATION_PASSWORD_FILE) for the login, or "
                  "SCANSTATION_NO_LOGIN=1 if a reverse proxy already asks for one.")

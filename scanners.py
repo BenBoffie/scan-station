@@ -99,7 +99,8 @@ def device_options(scanimage, device):
         return hit[1]
     out = subprocess.run([scanimage, "-d", device, "-A"], capture_output=True, text=True, timeout=60)
     options = parse_options(out.stdout)
-    _cache[device] = (time.time(), options)
+    if out.returncode == 0 and options:  # a busy or unplugged scanner is asked again next time
+        _cache[device] = (time.time(), options)
     return options
 
 

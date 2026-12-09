@@ -117,6 +117,11 @@ def main():
         check(settings["server"] and settings["login"] and settings["token_from_env"],
               "settings report server mode, login and the token from the environment")
 
+        r = user.post(url + "/api/settings", json={"values": {"paperless_url": "https://elsewhere.example"}},
+                      headers={"Origin": url})
+        check(r.status_code == 400 and settings["paperless_url_from_env"],
+              "the Paperless address set by the container cannot be changed from Settings")
+
         user.post(url + "/logout", headers={"Origin": url})
         check(user.get(url + "/api/state").status_code == 401, "logging out locks the API again")
     finally:
