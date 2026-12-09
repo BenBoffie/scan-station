@@ -25,7 +25,7 @@ from pathlib import Path
 import img2pdf
 import requests
 from flask import Flask, abort, jsonify, redirect, request, send_file, send_from_directory, session
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageMath, ImageOps
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageMath, ImageOps, ImageStat
 
 import sys
 
@@ -242,6 +242,93 @@ def blank_score(img):
     return 100.0 * dark / total if total else 0.0
 
 
+# Punched holes show as dark round spots near an edge on scanners with a dark background, and
+# they stop a blank back from counting as blank. Holes are found on a copy scaled down to about
+# 50 dpi: dark blobs of hole size, roughly round, not touching the edge, with their centres
+# HOLE_BAND_MM in from an edge, and at least two of them in line along the same edge (a punch
+# never makes one hole, and a lone dot near the edge is more likely print). Each is painted over
+# in the colour of the paper around it. "punch_holes": {"remove": false} in the settings turns this off.
+
+HOLE_MM = (4.0, 9.0)    # the hole sizes looked for; ISO 838 holes are 5.5 to 6 mm across
+HOLE_BAND_MM = (5, 18)  # how far in from an edge a hole's centre is; ISO 838 says 12 mm
+
+
+def find_holes(img, resolution):
+    """Punched holes in a page as (centre x, centre y, radius) in pixels."""
+    if not CONFIG.get("punch_holes", {}).get("remove", True) or not resolution:
+        return []
+    step = max(1, round(resolution / 50))
+    grey = ImageOps.grayscale(img)
+    small = grey.reduce(step) if step > 1 else grey
+    w, h = small.size
+    per_mm = resolution / step / 25.4
+    band = int(HOLE_BAND_MM[1] * per_mm) + 1
+    smallest, largest = HOLE_MM[0] * per_mm, HOLE_MM[1] * per_mm
+    if w <= 2 * band or h <= 2 * band:
+        return []
+    threshold = CONFIG["blank_page"]["dark_threshold"]
+    dark = bytearray(small.point(lambda v: 1 if v < threshold else 0).tobytes())
+    found = {}     # edge: [(distance in from the edge, centre x, centre y, radius)]
+    for y in range(1, h - 1):
+        xs = range(1, w - 1) if y < band or y >= h - band else [*range(1, band), *range(w - band, w - 1)]
+        for x in xs:
+            if not dark[y * w + x]:
+                continue
+            # Flood the whole blob, clearing it so it is only looked at once.
+            dark[y * w + x] = 0
+            todo, count = [(x, y)], 0
+            x0 = x1 = x
+            y0 = y1 = y
+            while todo:
+                cx, cy = todo.pop()
+                count += 1
+                x0, x1, y0, y1 = min(x0, cx), max(x1, cx), min(y0, cy), max(y1, cy)
+                for nx, ny in ((cx + 1, cy), (cx - 1, cy), (cx, cy + 1), (cx, cy - 1)):
+                    if 0 <= nx < w and 0 <= ny < h and dark[ny * w + nx]:
+                        dark[ny * w + nx] = 0
+                        todo.append((nx, ny))
+            bw, bh = x1 - x0 + 1, y1 - y0 + 1
+            if x0 == 0 or y0 == 0 or x1 == w - 1 or y1 == h - 1:
+                continue        # runs off the page: an edge shadow or a dark border, not a hole
+            if not (smallest <= bw <= largest and smallest <= bh <= largest):
+                continue
+            if not (0.7 <= bw / bh <= 1.4 and 0.6 <= count / (bw * bh) <= 0.95):
+                continue        # not round and solid (a circle fills about 0.79 of its box)
+            mx, my = (x0 + x1 + 1) / 2, (y0 + y1 + 1) / 2
+            distance, edge = min((mx, "left"), (my, "top"), (w - mx, "right"), (h - my, "bottom"))
+            if not HOLE_BAND_MM[0] * per_mm <= distance <= HOLE_BAND_MM[1] * per_mm:
+                continue
+            radius = max(bw, bh) / 2 * step + 0.6 * resolution / 25.4
+            found.setdefault(edge, []).append((distance, mx * step, my * step, radius))
+    holes = []
+    for spots in found.values():
+        middle = sorted(d for d, *_ in spots)[len(spots) // 2]
+        in_line = [spot[1:] for spot in spots if abs(spot[0] - middle) <= 2 * per_mm]
+        if len(in_line) >= 2:
+            holes += in_line
+    return holes
+
+
+def remove_holes(img, resolution):
+    """Paint punched holes in the paper's colour. Returns the image and how many were removed."""
+    holes = find_holes(img, resolution)
+    if not holes:
+        return img, 0
+    img = img.copy()
+    draw = ImageDraw.Draw(img)
+    for x, y, r in holes:
+        box = (int(x - r), int(y - r), int(x + r) + 1, int(y + r) + 1)
+        if img.mode == "1":
+            fill = 1
+        else:
+            # Most of a square twice the hole's width is paper, so its median is the paper.
+            around = img.crop((int(x - 2 * r), int(y - 2 * r), int(x + 2 * r), int(y + 2 * r)))
+            median = ImageStat.Stat(around).median
+            fill = median[0] if len(median) == 1 else tuple(median)
+        draw.ellipse(box, fill=fill)
+    return img, len(holes)
+
+
 def starts_with_background(grey):
     """True if the top rows are the scanner's flat grey background, not paper.
 
@@ -421,6 +508,7 @@ def ingest(png_path, batch, settings, side):
     with Image.open(png_path) as img:
         img.load()
         fixed = correct(img, settings["resolution"])
+        fixed, holes = remove_holes(fixed, settings["resolution"])
         score = blank_score(fixed)
     fixed.save(folder / "original.png")
     png_path.unlink(missing_ok=True)
@@ -435,6 +523,7 @@ def ingest(png_path, batch, settings, side):
         "size": size,
         "blank_score": round(score, 3),
         "blank": blank,
+        "holes": holes,
         "excluded": blank,
         "rev": 0,
     }
@@ -585,6 +674,8 @@ def ingest_photo(stream, mode, batch):
         img = even_light(img.convert("L"))
         if mode == "Lineart":
             img = img.point(lambda v: 255 if v > 150 else 0).convert("1", dither=Image.Dither.NONE)
+    if corners:
+        img, _ = remove_holes(img, max(img.size) / PHOTO_PAGE_INCHES)
     page_id = uuid.uuid4().hex
     folder = DRAFT / page_id
     folder.mkdir(parents=True)

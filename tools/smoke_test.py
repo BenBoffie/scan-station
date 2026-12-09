@@ -88,7 +88,7 @@ def main():
     port = free_port()
     os.environ.update(SCANSTATION_DATA=str(data), SCANSTATION_PORT=str(port),
                       SCANSTATION_SCANIMAGE=str(ROOT / "tools" / "fake_scanimage.py"),
-                      FAKE_KINDS="text,oneline,blank,blank,text,blank")
+                      FAKE_KINDS="text,oneline,blank,blank,text,holes")
     keyring = os.environ.get("SMOKE_KEYRING") == "1"
     if not keyring:
         os.environ["SCANSTATION_TOKEN"] = TOKEN
@@ -131,6 +131,9 @@ def main():
     docs = state["docs"]
     check(len(docs) == 2, "pile split at the blank sheet into 2 documents")
     check("separator" in state["scan"]["message"], "blank separator sheet removed")
+    back = docs[1]["pages"][-1]
+    check(back["holes"] == 2 and back["blank"] and back["excluded"],
+          f"blank back with punch holes counts as blank (holes {back['holes']}, score {back['blank_score']})")
 
     page = docs[0]["pages"][0]
     w = page["size"][0]

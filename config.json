@@ -33,6 +33,9 @@
     "max_dark_percent": 0.02,
     "ignore_margin_percent": 6
   },
+  "punch_holes": {
+    "remove": true
+  },
 
   "jpeg_quality": 85,
 

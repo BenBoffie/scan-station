@@ -51,6 +51,7 @@ pretend scanner, not a real one. If you try it, I'd love to hear how it went, go
   blank sheet between them.
 - Turns pages the right way up, straightens crooked ones, trims off the scanner background,
   and leaves out blank backs. They're kept, though, in case it gets one wrong.
+- Paints out punched holes, so a blank back with two black holes in it still counts as blank.
 - You can rotate, crop, reorder and leave out pages, and split or merge documents, before
   anything goes to Paperless.
 - Set the title, correspondent, document type and tags for each document, or for a bunch at
@@ -281,6 +282,7 @@ key at a time, so `{"colour": {"saturation": 0.9}}` changes just that one value.
 | `deskew` | Straightens pages using the slope of the paper's top edge against the background, or the lines of text if it can't find an edge. The SANE driver's own deskew is always off, because on the DR-C125 it chopped about 12 mm off the bottom of every page |
 | `double_feed_detection` | Stops if two sheets go through together |
 | `blank_page` | A page counts as blank if less than `max_dark_percent` of it is dark (darker than `dark_threshold` out of 255), ignoring `ignore_margin_percent` around each edge |
+| `punch_holes.remove` | Finds punched holes (round, 4 to 9 mm across, at least two in line 5 to 18 mm in from an edge) and paints them in the paper's colour. On by default; set it to `false` to keep them |
 | `jpeg_quality` | How much colour and grey pages are compressed in the PDF. Black and white pages stay lossless |
 
 ## Other scanners

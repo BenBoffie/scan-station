@@ -7,7 +7,7 @@ FAKE_DEVICES picks the scanners it pretends to be, comma separated, from the opt
 tools/sane_samples: canon_dr (the default), fujitsu, epson_flatbed. Like the real scanimage,
 it lists them with -L, prints their options with -A, and refuses options a scanner lacks.
 FAKE_KINDS picks the pages, comma separated, in feed order: test pages (text, bleed, oneline,
-blank) or made-up documents for screenshots (invoice, water, policy).
+blank, holes) or made-up documents for screenshots (invoice, water, policy).
 """
 import os
 import random
@@ -146,6 +146,9 @@ for n, kind in enumerate(kinds, 1):
             d.text((250, 450 + i * 70), "show-through from the other side of the paper", font=small, fill=215)
     elif kind == "oneline":
         d.text((250, 1600), "Signed: B.", font=small, fill=25)
+    elif kind == "holes":  # a blank back with two punched holes, as on a dark-backed scanner
+        for y in (1282, 2226):
+            d.ellipse((107, y - 35, 177, y + 35), fill=15)
     if mode == "Color":
         img = img.convert("RGB")
     img.save(pattern % n)
