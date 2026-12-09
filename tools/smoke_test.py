@@ -150,6 +150,42 @@ def main():
     check(all(doc["document_url"].endswith("/documents/7/details") for doc in docs), "links to the new documents")
     check(len(FakePaperless.uploads) == 2 and all(b"%PDF" in u for u in FakePaperless.uploads), "two PDFs uploaded")
     check(not any((data / "outbox").iterdir()), "outbox emptied after success")
+
+    # ---- other scanners: found, marked untested, and sent only options they accept
+    def scan(source):
+        r = post("/api/scan", {"source": source, "mode": "Gray", "resolution": 300, "paper": "A4",
+                               "split": 0, "into": "new"})
+        check(r.status_code == 200, f"{source} scan started")
+        for _ in range(240):
+            s = get("/api/state")["scan"]
+            if not s["running"]:
+                return s
+            time.sleep(0.5)
+
+    os.environ["FAKE_DEVICES"] = "fujitsu,canon_dr"
+    s = get("/api/scanner")
+    check(len(s["devices"]) == 2 and s["tested"] and "DR-C125" in s["detail"],
+          "two scanners listed; automatic picks the tested DR-C125")
+    check(app.CONFIG["rotate_degrees"] == 180, "DR-C125 profile applied (pages turned 180)")
+    fujitsu = next(d["key"] for d in s["devices"] if d["backend"] == "fujitsu")
+    check(post("/api/settings", {"values": {"scanner": fujitsu}}).status_code == 200, "Fujitsu chosen in Settings")
+    s = get("/api/scanner")
+    check(not s["tested"] and "FUJITSU" in s["detail"], "Fujitsu in use, marked untested")
+    check(s["sources"] == ["ADF Duplex", "ADF Front"], "Fujitsu offers both sides and front only")
+    check(app.CONFIG["rotate_degrees"] == 0, "no DR-C125 tuning on the Fujitsu")
+    s = scan("ADF Duplex")
+    check(not s["error"] and "Added" in s["message"], f"Fujitsu duplex scan (no Canon-only options): {s['error'] or s['message']}")
+
+    os.environ["FAKE_DEVICES"] = "epson_flatbed"
+    s = get("/api/scanner")
+    check(not s["tested"] and s["sources"] == ["Flatbed"], "Epson flatbed found, untested, offers Flatbed only")
+    s = scan("ADF Duplex")
+    check("cannot scan both sides" in s["error"], "feeder scan on a flatbed explained, not attempted")
+    before = sum(len(d["pages"]) for d in get("/api/state")["docs"])
+    s = scan("Flatbed")
+    after = sum(len(d["pages"]) for d in get("/api/state")["docs"])
+    check(not s["error"] and after == before + 1, f"flatbed scan gives one page: {s['error'] or s['message']}")
+
     server.shutdown()
     print("PASS")
 

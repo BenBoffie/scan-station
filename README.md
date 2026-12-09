@@ -8,15 +8,17 @@ no current Mac driver.
 
 On a Mac it is an app in its own window. On Linux it runs in your browser.
 
-**Supported scanner:** so far only the Canon DR-C125, tested on an Apple silicon Mac. Scan
-Station looks for scanners that use SANE's `canon_dr` driver, so other Canon DR models that
-driver supports may also work, untested. Other scanners are not picked up yet (see
+**Scanners:** any scanner SANE supports can be used, but **only the Canon DR-C125 has been
+tested** (on an Apple silicon Mac). Every other scanner is marked *untested* in the app: it
+should scan, but it might not work, or might need settings changed (see
 [Other scanners](#other-scanners)). On Linux the app is tested automatically (Ubuntu, with a
-stand-in scanner) but not yet with a real scanner. Reports are very welcome.
+stand-in scanner) but not yet with a real scanner. Reports of how your scanner goes are very
+welcome, [as an issue](../../issues).
 
 ## What it does
 
-- Scans one or both sides, in colour, grey or black and white, at 150 to 600 dpi.
+- Scans one or both sides from a document feeder, or a page at a time from a flatbed, in
+  colour, grey or black and white, at 150 to 600 dpi (or the nearest the scanner offers).
 - A long document can go through in several loads, and a pile can be split into documents:
   one per sheet (or per 2, 3 or 4 sheets), or at blank separator sheets.
 - Turns pages the right way up, straightens crooked pages, trims the scanner background and
@@ -131,13 +133,15 @@ changes just that one.
 | Key | Meaning |
 |---|---|
 | `paperless_url` | Your Paperless address |
+| `scanner` | The scanner to use, as `backend\|model` (Settings lists them). Empty: a tested one if connected, else the first SANE finds |
+| `scanner_profiles` | Tuning for particular scanners, matched on SANE's device name and model. Each has `match` (a regular expression), `name`, `tested`, `full_length` (scan the scanner's full length and trim the background after) and `settings`, applied under your own. Only the DR-C125 has one |
 | `keychain_service`, `keychain_account` | Where the token is kept in the Keychain |
 | `defaults` | Scan settings on first use; after that the app remembers your last choice |
-| `rotate_degrees` | Turn every page as it arrives. 180 for the DR-C125, which delivers pages upside down |
+| `rotate_degrees` | Turn every page as it arrives. 0 by default; the DR-C125's profile sets 180, as it delivers pages upside down |
 | `trim_background` | Scans run the scanner's full length, then the flat background past the paper, and the paper's shadow line, are cut off. At least 50 mm of page is always kept |
 | `background` | The scanner background's grey level and tolerance. Trimming and edge-based deskew only run when the top of a scan matches it |
 | `auto_crop` | The SANE driver's own crop (`--swcrop`). Off: on the DR-C125 it cut into the page |
-| `colour.correction`, `colour.gamma`, `colour.gain` | A curve for each of red, green and blue. The DR-C125 reads green low in the mid-tones (greys come out magenta, yellows orange); these values correct that. Below 1 lifts a channel's mid-tones |
+| `colour.correction`, `colour.gamma`, `colour.gain` | A curve for each of red, green and blue, off (all 1) by default. The DR-C125 reads green low in the mid-tones (greys come out magenta, yellows orange); its profile corrects that. Below 1 lifts a channel's mid-tones |
 | `colour.saturation`, `colour.brightness` | 1 is as scanned |
 | `deskew` | Straighten pages from the slope of the paper's top edge against the background, or from the text lines if no edge is found. The SANE driver's own deskew is always off: on the DR-C125 it cut about 12 mm off the bottom of every page |
 | `double_feed_detection` | Stop if two sheets go through together |
@@ -146,22 +150,28 @@ changes just that one.
 
 ## Other scanners
 
-Scan Station only looks for scanners on SANE's `canon_dr` driver, and calls `scanimage` with
-that driver's options, so another scanner is not found even if `scanimage -L` lists it.
-To try one from a checkout:
+Scan Station uses whichever scanner SANE lists (pick one under **Settings > Scanner** if you
+have several). It reads the scanner's own options (`scanimage -A`) and only sends the ones it
+accepts, and it offers only the sides that scanner can do: both sides or front only from a
+feeder, or a page at a time from a flatbed.
 
-1. `scanimage -L` should list it. If not, check the
-   [SANE supported devices list](http://www.sane-project.org/sane-supported-devices.html).
-2. Start the app with `SCANSTATION_DEVICE` set to the device name that `scanimage -L` shows,
-   for example `SCANSTATION_DEVICE='fujitsu:fi-6130dj:12345' ./scan-station`.
-3. `scanimage -d <device> -A` lists the options your scanner accepts. Compare them with
-   `scan_args()` in [`app.py`](app.py): options it lacks (such as `--df-thickness`,
-   `--swdeskew`, `--swcrop`) need removing, and its source names (for duplex) may differ.
-4. Scan a page and adjust `rotate_degrees`, `background.grey` (scan with nothing past the
-   paper and measure the background) and `colour.correction` (turn it off first: the curves
-   are fitted to the DR-C125).
+Scanners other than the DR-C125 are **untested**, and the app says so. Things that might
+need attention:
 
-If you get a scanner working, please open an issue or pull request with what you changed.
+- **Pages upside down or sideways:** set **Turn pages on arrival** in Settings.
+- **Colours off:** colour strength and brightness are in Settings; the per-channel curves
+  (`colour.gamma`, `colour.gain`) can be set by hand in the settings file.
+- **A grey strip past the paper, or a long blank tail:** background trimming only happens on
+  scanners whose background matches `background.grey`, and only the DR-C125's profile scans
+  past the end of the page. Measure your scanner's background and set `background.grey`.
+- **An option the scanner refuses:** the error from `scanimage` is shown. Please report it.
+- **Not found at all:** `scanimage -L` should list it; if not, check the
+  [SANE supported devices list](http://www.sane-project.org/sane-supported-devices.html)
+  and, on Linux, the scanner permissions above.
+
+If your scanner works, or needs particular settings, please [open an issue](../../issues)
+with its `scanimage -L` line and what you changed, so it can get a profile and be listed as
+tested. `SCANSTATION_DEVICE` forces a particular device name, for troubleshooting.
 
 ## Where files go
 

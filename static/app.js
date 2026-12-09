@@ -57,11 +57,13 @@ function fillSelect(node, values, current, label = (v) => v) {
   }
 }
 
+const sourceLabel = (v) => ({ "ADF Duplex": "Both sides", "ADF Front": "Front only", Flatbed: "Flatbed" })[v] || v;
+
 function initSettings() {
   const saved = JSON.parse(localStorage.getItem("scan-settings") || "{}");
   const d = { ...state.defaults, ...saved };
   const o = state.options;
-  fillSelect($("source"), o.sources, d.source, (v) => (v === "ADF Duplex" ? "Both sides" : "Front only"));
+  fillSelect($("source"), o.sources, d.source, sourceLabel);
   fillSelect($("mode"), o.modes, d.mode, (v) => ({ Color: "Colour", Gray: "Greyscale", Lineart: "Black and white" })[v]);
   fillSelect($("resolution"), o.resolutions, d.resolution, (v) => `${v} dpi`);
   fillSelect($("paper"), o.papers, d.paper);
@@ -609,7 +611,7 @@ document.addEventListener("keydown", async (e) => {
 
 // ------------------------------------------------------------ settings
 
-const SETTING_IDS = ["paperless_url", "rotate_degrees", "deskew", "double_feed_detection", "colour.correction",
+const SETTING_IDS = ["paperless_url", "scanner", "rotate_degrees", "deskew", "double_feed_detection", "colour.correction",
   "colour.saturation", "colour.brightness", "blank_page.max_dark_percent", "jpeg_quality"];
 const sField = (key) => document.getElementById(`s-${key}`);
 const PERCENT = "blank_page.max_dark_percent";
@@ -622,8 +624,10 @@ function showRange(input) {
 }
 
 function fillSettings(s) {
+  fillScannerChoice(s.values.scanner || "");
   for (const key of SETTING_IDS) {
     const f = sField(key), v = s.values[key];
+    if (key === "scanner") continue;
     if (f.type === "checkbox") f.checked = !!v; else f.value = v;
     if (f.type === "range") showRange(f);
   }
@@ -640,6 +644,8 @@ async function openSettings(welcome = false) {
   $("s-welcome").hidden = !welcome;
   try { fillSettings(await api("/api/settings")); } catch (err) { $("s-error").textContent = err.message; }
   $("settings").hidden = false;
+  // Refresh the list of connected scanners without holding the sheet up.
+  checkScanner().then(() => { if (!$("settings").hidden) fillScannerChoice($("s-scanner").value); });
   $("s-paperless_url").focus();
 }
 
@@ -649,7 +655,8 @@ async function saveSettings() {
   const values = {};
   for (const key of SETTING_IDS) {
     const f = sField(key);
-    values[key] = f.type === "checkbox" ? f.checked : (f.type === "url" ? f.value : Number(f.value));
+    values[key] = f.type === "checkbox" ? f.checked
+      : (f.type === "url" || key === "scanner") ? f.value : Number(f.value);
   }
   let s = await post("/api/settings", { values });
   if ($("s-token").value.trim()) s = await post("/api/settings/token", { token: $("s-token").value.trim() });
@@ -670,6 +677,7 @@ $("settings-form").addEventListener("submit", async (e) => {
   try {
     await saveSettings();
     closeSettings();
+    checkScanner();  // the scanner choice, and with it its profile, may have changed
     loadMeta();  // the Paperless address or token may have changed
   } catch (err) { $("s-error").textContent = err.message; }
 });
@@ -699,7 +707,32 @@ $("s-reset").addEventListener("click", async () => {
   const settings = await api("/api/settings").catch(() => null);
   if (settings && (!settings.values.paperless_url || !settings.token_saved)) openSettings(true);
   else loadMeta();
-  const s = await api("/api/scanner").catch(() => ({ found: false, detail: "Could not check" }));
-  $("scanner").textContent = s.found ? `Ready: ${s.detail}` : s.detail;
-  $("scanner").className = s.found ? "muted" : "error";
+  checkScanner();
 })();
+
+// ------------------------------------------------------------ scanner
+
+let scanner = { devices: [] };
+
+async function checkScanner() {
+  scanner = await api("/api/scanner").catch(() => ({ found: false, detail: "Could not check", devices: [] }));
+  $("scanner").textContent = scanner.found ? `Ready: ${scanner.detail}` : scanner.detail;
+  $("scanner").className = scanner.found ? "muted" : "error";
+  $("untested").hidden = !scanner.found || scanner.tested;
+  // Offer only the sides this scanner can do.
+  if (scanner.found && scanner.sources) {
+    const current = $("source").value;
+    fillSelect($("source"), scanner.sources, scanner.sources.includes(current) ? current : scanner.sources[0], sourceLabel);
+  }
+}
+
+function fillScannerChoice(saved) {
+  const options = [{ key: "", text: "Automatic" }, ...scanner.devices.map((d) => ({
+    key: d.key, text: `${d.description} (${d.backend}${d.tested ? ", tested" : ", untested"})` }))];
+  if (saved && !scanner.devices.some((d) => d.key === saved)) {
+    options.push({ key: saved, text: `${saved.split("|")[1]} (not connected)` });
+  }
+  const select = $("s-scanner");
+  select.innerHTML = "";
+  for (const o of options) select.append(el("option", { value: o.key, textContent: o.text, selected: o.key === saved }));
+}

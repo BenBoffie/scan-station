@@ -10,6 +10,8 @@
 <header>
   <h1>Scan Station</h1>
   <span id="scanner" class="muted">Looking for the scanner…</span>
+  <span id="untested" class="badge" hidden title="Scan Station has only been tested with the Canon DR-C125">Untested scanner: it may not work.
+    <a href="https://github.com/BenBoffie/scan-station/issues" target="_blank" rel="noopener">Report how it goes</a></span>
   <button id="open-settings" class="header-button">Settings</button>
 </header>
 
@@ -127,17 +129,23 @@
 
     <fieldset>
       <legend>Scanner</legend>
+      <label>Scanner <select id="s-scanner"></select>
+        <span id="s-scanner-hint" class="hint">Automatic uses a tested scanner if one is connected,
+        otherwise the first one found.</span></label>
+      <p class="hint">Only the Canon DR-C125 has been tested. Other scanners SANE supports should
+      scan, but might not work, or might need the settings below changed. Please
+      <a href="https://github.com/BenBoffie/scan-station/issues" target="_blank" rel="noopener">report how yours goes</a>.</p>
       <label>Turn pages on arrival <select id="s-rotate_degrees">
         <option value="0">Don't turn</option><option value="90">90° clockwise</option>
         <option value="180">Upside down (180°)</option><option value="270">90° anticlockwise</option></select>
-        <span class="hint">The DR-C125 delivers pages upside down, so 180° turns them the right way up.</span></label>
+        <span class="hint">Some scanners deliver pages upside down (the DR-C125 does: 180° fixes it).</span></label>
       <label class="check"><input id="s-deskew" type="checkbox"> Straighten crooked pages</label>
       <label class="check"><input id="s-double_feed_detection" type="checkbox"> Stop when two sheets feed together</label>
     </fieldset>
 
     <fieldset>
       <legend>Pages</legend>
-      <label class="check"><input id="s-colour.correction" type="checkbox"> Colour correction for the DR-C125</label>
+      <label class="check"><input id="s-colour.correction" type="checkbox"> Colour correction from the scanner's profile (DR-C125 only, so far)</label>
       <label>Colour strength <span class="range"><input id="s-colour.saturation" type="range" min="0.3" max="1.5" step="0.05"><output></output></span>
         <span class="hint">1 is as scanned; lower is softer.</span></label>
       <label>Brightness <span class="range"><input id="s-colour.brightness" type="range" min="0.7" max="1.3" step="0.02"><output></output></span></label>

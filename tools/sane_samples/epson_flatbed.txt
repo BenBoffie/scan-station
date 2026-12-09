@@ -1,0 +1,20 @@
+
+All options specific to device `epson2:libusb:002:004':
+  Scan Mode:
+    --mode Lineart|Gray|Color [Lineart]
+        Selects the scan mode (e.g., lineart, monochrome, or color).
+    --depth 8|16bit [inactive]
+        Number of bits per sample.
+    --resolution 75|150|300|600|1200dpi [75]
+        Sets the resolution of the scanned image.
+    --source Flatbed [Flatbed]
+        Selects the scan source (such as a document-feeder).
+  Geometry:
+    -l 0..215.9mm [0]
+        Top-left x position of scan area.
+    -t 0..297.18mm [0]
+        Top-left y position of scan area.
+    -x 0..215.9mm [215.9]
+        Width of scan-area.
+    -y 0..297.18mm [297.18]
+        Height of scan-area.

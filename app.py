@@ -27,6 +27,8 @@ from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
 import sys
 
+import scanners
+
 # Inside the packaged app, bundled files are unpacked to sys._MEIPASS.
 HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 if sys.platform == "darwin":
@@ -39,24 +41,36 @@ OUTBOX = DATA / "outbox"      # PDFs sent to Paperless, kept until Paperless con
 STATE_FILE = DRAFT / "state.json"
 
 
-def load_config():
-    """Built-in config.json, then any keys in DATA/config.json on top.
-
-    The override file lets settings change without rebuilding the app. A nested setting
-    (colour, blank_page, ...) is merged key by key, so an override can change one value.
-    """
-    config = json.loads((HERE / "config.json").read_text())
-    user = DATA / "config.json"
-    if user.exists():
-        for key, value in json.loads(user.read_text()).items():
-            if isinstance(value, dict) and isinstance(config.get(key), dict):
-                config[key] = {**config[key], **value}
-            else:
-                config[key] = value
+def merge(config, extra):
+    """Settings in `extra` on top of `config`; nested settings merge key by key."""
+    config = json.loads(json.dumps(config))
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(config.get(key), dict):
+            config[key] = {**config[key], **value}
+        else:
+            config[key] = value
     return config
 
 
 BUILT_IN = json.loads((HERE / "config.json").read_text())
+PROFILE = {}  # the profile of the scanner in use (see scanners.py); its settings sit under the user's
+
+
+def base_config():
+    """Built-in settings with the current scanner's profile: what Reset goes back to."""
+    return merge(BUILT_IN, PROFILE.get("settings", {}))
+
+
+def load_config():
+    """Built-in config.json, the scanner's profile, then DATA/config.json on top.
+
+    The override file lets settings change without rebuilding the app. A nested setting
+    (colour, blank_page, ...) is merged key by key, so an override can change one value.
+    """
+    user = DATA / "config.json"
+    return merge(base_config(), json.loads(user.read_text()) if user.exists() else {})
+
+
 CONFIG = load_config()
 CONFIG["port"] = int(os.environ.get("SCANSTATION_PORT", CONFIG["port"]))
 
@@ -83,7 +97,7 @@ PAPER = {
     "Long / receipt": (215.87, 355.6),
 }
 MAX_LENGTH = 355.6
-SOURCES = ["ADF Duplex", "ADF Front"]
+SOURCES = ["ADF Duplex", "ADF Front", "Flatbed"]
 MODES = ["Color", "Gray", "Lineart"]
 RESOLUTIONS = [150, 200, 300, 400, 600]
 SPLITS = [0, -1, 1, 2, 3, 4]  # 0: whole load as one; -1: split at blank sheets; N: sheets each
@@ -403,40 +417,74 @@ def ingest(png_path, batch, settings, side):
 
 # ---------------------------------------------------------------- scanner
 
+def reload_config():
+    port = CONFIG["port"]
+    CONFIG.clear()
+    CONFIG.update(load_config())
+    CONFIG["port"] = port
+
+
 def find_device():
-    """First canon_dr device, or SCANSTATION_DEVICE if set. Address changes on replug."""
+    """The scanner to use, as (device, description, profile), or (None, problem, {}).
+
+    SCANSTATION_DEVICE forces a device. Otherwise the one picked in Settings, else a tested
+    one, else the first SANE lists. The USB address changes on replug, so look each time.
+    """
+    global PROFILE
+    profiles = CONFIG.get("scanner_profiles", [])
     if os.environ.get("SCANSTATION_DEVICE"):
-        return os.environ["SCANSTATION_DEVICE"], "override"
-    try:
-        out = subprocess.run([SCANIMAGE, "-L"], capture_output=True, text=True, timeout=30).stdout
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return None, f"scanimage could not run: {exc}"
-    for name, desc in re.findall(r"device `([^']+)' is a (.+)", out):
-        if name.startswith("canon_dr:"):
-            return name, desc.strip()
-    return None, "Scanner not found. Check it is plugged in and switched on."
+        name = os.environ["SCANSTATION_DEVICE"]
+        device, desc = name, name
+    else:
+        try:
+            devices = scanners.list_devices(SCANIMAGE)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return None, f"scanimage could not run: {exc}", {}
+        if not devices:
+            return None, "Scanner not found. Check it is plugged in and switched on.", {}
+        device, desc = scanners.choose(devices, CONFIG.get("scanner", ""), profiles)
+    profile = scanners.profile_for(device, desc, profiles)
+    if profile != PROFILE:
+        PROFILE = profile
+        reload_config()  # this scanner's tuning, with the user's own settings on top
+    return device, desc, profile
 
 
 def scan_args(device, settings, pattern):
-    # Always scan the full length: with a shorter length the DR-C125 starts the image about
-    # 12 mm into the page and the bottom of an A4 page is lost (measured 2026-12-09).
-    # The paper's own length comes from trim_background.
-    width, _ = PAPER[settings["paper"]]
-    length = MAX_LENGTH
-    return [
-        SCANIMAGE, "-d", device,
-        "--source", settings["source"],
-        "--mode", settings["mode"],
-        "--resolution", str(settings["resolution"]),
-        "--page-width", f"{width}", "--page-height", f"{length}",
-        "-l", "0", "-t", "0", "-x", f"{width}", "-y", f"{length}",
-        # The driver's deskew cuts about 12 mm off the leading edge (the bottom of the page),
-        # measured 2026-12-09, so it stays off and deskew() in this app straightens pages.
-        "--swdeskew=no",
-        "--df-thickness=" + ("yes" if CONFIG["double_feed_detection"] else "no"),
-        "--swcrop=" + ("yes" if CONFIG.get("auto_crop", True) else "no"),
-        "--format=png", f"--batch={pattern}",
-    ]
+    """The scanimage command, from the options this scanner accepts. (args, problem)"""
+    width, length = PAPER[settings["paper"]]
+    if PROFILE.get("full_length"):
+        # Scan the full length and trim the background after: with a shorter length the
+        # DR-C125 starts the image about 12 mm into the page (measured 2026-12-09).
+        length = MAX_LENGTH
+    options = scanners.device_options(SCANIMAGE, device)
+    extras = {
+        # The driver's deskew cut about 12 mm off the DR-C125's pages; this app straightens.
+        "swdeskew": "no",
+        "swcrop": "yes" if CONFIG.get("auto_crop") else "no",
+        "df-thickness": "yes" if CONFIG.get("double_feed_detection") else "no",
+    }
+    if not options and device.startswith("canon_dr:"):
+        # Could not read the options: use the ones known to work on the DR-C125.
+        options = scanners.parse_options(CANON_DR_OPTIONS)
+    return scanners.build_args(SCANIMAGE, device, options, settings, width, length, pattern, extras)
+
+
+# The DR-C125's options as scanimage -A reports them, in case reading them ever fails.
+CANON_DR_OPTIONS = """
+    --source ADF Front|ADF Back|ADF Duplex [ADF Front]
+    --mode Lineart|Halftone|Gray|Color [Lineart]
+    --resolution 100..600dpi [600]
+    -t 0..355.6mm [0]
+    -l 0..215.9mm [0]
+    -x 0..215.9mm [215.9]
+    -y 0..355.6mm [279.4]
+    --page-width 2.54..218.44mm [215.9]
+    --page-height 2.54..355.6mm [279.4]
+    --df-thickness[=(yes|no)] [no]
+    --swdeskew[=(yes|no)] [no]
+    --swcrop[=(yes|no)] [no]
+"""
 
 
 def place_pages(pages, into, split, pages_per_sheet):
@@ -492,14 +540,16 @@ def place_pages(pages, into, split, pages_per_sheet):
 def run_scan(settings):
     tmp = Path(tempfile.mkdtemp(prefix="scan-", dir=DATA))
     try:
-        device, detail = find_device()
+        device, detail, _ = find_device()
         if not device:
             scan_status.update(error=detail, message="")
             return
+        args, problem = scan_args(device, settings, str(tmp / "p%04d.png"))
+        if problem:
+            scan_status.update(error=problem, message="")
+            return
         scan_status.update(message=f"Scanning on {detail}")
-        proc = subprocess.Popen(
-            scan_args(device, settings, str(tmp / "p%04d.png")),
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         while proc.poll() is None:
             # scanimage writes each page as .part and renames it when the page is complete.
             scan_status["pages"] = len(list(tmp.glob("p*.png")))
@@ -870,8 +920,25 @@ def get_state():
 
 @app.get("/api/scanner")
 def get_scanner():
-    device, detail = find_device()
-    return jsonify({"found": bool(device), "device": device, "detail": detail})
+    """The scanner in use, whether it is tested, what it can do, and every scanner SANE sees."""
+    try:
+        devices = scanners.list_devices(SCANIMAGE)
+    except (OSError, subprocess.TimeoutExpired):
+        devices = []
+    profiles = CONFIG.get("scanner_profiles", [])
+    listed = [{"key": scanners.scanner_key(n, d), "description": d, "backend": n.split(":", 1)[0],
+               "tested": bool(scanners.profile_for(n, d, profiles).get("tested"))} for n, d in devices]
+    device, detail, profile = find_device()
+    sources = list(SOURCES)
+    if device:
+        try:
+            options = scanners.device_options(SCANIMAGE, device)
+            sources = scanners.sources_offered(options) if options else sources
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return jsonify({"found": bool(device), "device": device, "detail": detail,
+                    "tested": bool(profile.get("tested")), "profile": profile.get("name", ""),
+                    "sources": sources, "devices": listed})
 
 
 @app.post("/api/scan")
@@ -1212,6 +1279,7 @@ def page_image(page_id, kind):
 
 SETTINGS = {
     "paperless_url": ("url", None),
+    "scanner": ("scanner", None),
     "rotate_degrees": ("choice", [0, 90, 180, 270]),
     "deskew": ("bool", None),
     "double_feed_detection": ("bool", None),
@@ -1258,7 +1326,7 @@ def write_overrides(overrides):
 
 @app.get("/api/settings")
 def get_settings():
-    return jsonify({"values": settings_values(CONFIG), "defaults": settings_values(BUILT_IN),
+    return jsonify({"values": settings_values(CONFIG), "defaults": settings_values(base_config()),
                     "token_saved": token_saved(), "token_store": TOKEN_STORE,
                     "token_from_env": bool(os.environ.get("SCANSTATION_TOKEN"))})
 
@@ -1278,6 +1346,8 @@ def set_settings():
                 return jsonify({"error": "The Paperless address should start with https:// (or http://)"}), 400
         elif kind == "bool":
             value = bool(value)
+        elif kind == "scanner":
+            value = str(value or "")  # "" is automatic; otherwise "backend|model" from the list
         elif kind == "choice":
             value = int(value)
             if value not in limits:
@@ -1293,7 +1363,7 @@ def set_settings():
         target = overrides
         for key in keys[:-1]:
             target = target.setdefault(key, {})
-        if value == settings_values(BUILT_IN)[path]:
+        if value == settings_values(base_config())[path]:
             target.pop(keys[-1], None)
         else:
             target[keys[-1]] = value
@@ -1309,7 +1379,7 @@ def reset_settings():
     user = DATA / "config.json"
     overrides = json.loads(user.read_text()) if user.exists() else {}
     for path in SETTINGS:
-        if path == "paperless_url":
+        if path in ("paperless_url", "scanner"):
             continue
         keys = path.split(".")
         target = overrides

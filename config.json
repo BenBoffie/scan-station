@@ -11,16 +11,17 @@
     "paper": "A4"
   },
 
-  "rotate_degrees": 180,
+  "scanner": "",
+  "rotate_degrees": 0,
   "auto_crop": false,
   "background": {
     "grey": 240,
     "tolerance": 6
   },
   "colour": {
-    "gamma": [1.0, 0.94, 1.02],
-    "gain": [1.0, 1.04, 1.0],
-    "saturation": 0.75,
+    "gamma": [1.0, 1.0, 1.0],
+    "gain": [1.0, 1.0, 1.0],
+    "saturation": 1.0,
     "brightness": 1.0
   },
 
@@ -33,5 +34,22 @@
     "ignore_margin_percent": 6
   },
 
-  "jpeg_quality": 85
+  "jpeg_quality": 85,
+
+  "scanner_profiles": [
+    {
+      "match": "DR-C125",
+      "name": "Canon DR-C125",
+      "tested": true,
+      "full_length": true,
+      "settings": {
+        "rotate_degrees": 180,
+        "colour": {
+          "gamma": [1.0, 0.94, 1.02],
+          "gain": [1.0, 1.04, 1.0],
+          "saturation": 0.75
+        }
+      }
+    }
+  ]
 }

@@ -1,0 +1,35 @@
+
+All options specific to device `canon_dr:libusb:001:099':
+  Standard:
+    --source ADF Front|ADF Back|ADF Duplex [ADF Front]
+        Selects the scan source (such as a document-feeder).
+    --mode Lineart|Halftone|Gray|Color [Lineart]
+        Selects the scan mode (e.g., lineart, monochrome, or color).
+    --resolution 100..600dpi (in steps of 1) [600]
+        Sets the resolution of the scanned image.
+  Geometry:
+    -t 0..355.6mm (in steps of 0.0211639) [0]
+        Top-left y position of scan area.
+    -l 0..215.9mm (in steps of 0.0211639) [0]
+        Top-left x position of scan area.
+    -x 0..215.9mm (in steps of 0.0211639) [215.872]
+        Width of scan-area.
+    -y 0..355.6mm (in steps of 0.0211639) [279.364]
+        Height of scan-area.
+    --page-width 2.53999..218.44mm (in steps of 0.0211639) [215.872]
+        Must be set properly to align scanning window
+    --page-height 2.53999..355.6mm (in steps of 0.0211639) [279.364]
+        Must be set properly to eject pages
+  Enhancement:
+    --brightness -127..127 (in steps of 1) [0]
+        Controls the brightness of the acquired image.
+  Advanced:
+    --df-thickness[=(yes|no)] [no]
+        Detect double feeds using thickness sensor
+    --swdeskew[=(yes|no)] [no]
+        Request driver to rotate skewed pages digitally.
+    --swcrop[=(yes|no)] [no]
+        Request driver to remove border from pages digitally.
+  Sensors:
+    --start[=(yes|no)] [no] [hardware]
+        Big green or small 1 button

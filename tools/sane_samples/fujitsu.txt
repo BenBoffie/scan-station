@@ -1,0 +1,19 @@
+
+All options specific to device `fujitsu:fi-6130dj:12345':
+  Standard:
+    --source ADF Front|ADF Back|ADF Duplex [ADF Front]
+        Selects the scan source (such as a document-feeder).
+    --mode Lineart|Halftone|Gray|Color [Lineart]
+        Selects the scan mode (e.g., lineart, monochrome, or color).
+    --resolution 50..600dpi (in steps of 1) [600]
+        Sets the horizontal resolution of the scanned image.
+  Geometry:
+    -t 0..355.6mm (in steps of 0.0211639) [0]
+    -l 0..224.846mm (in steps of 0.0211639) [0]
+    -x 0..224.846mm (in steps of 0.0211639) [215.872]
+    -y 0..355.6mm (in steps of 0.0211639) [279.364]
+    --page-width 0..224.846mm (in steps of 0.0211639) [215.872]
+    --page-height 0..863.6mm (in steps of 0.0211639) [279.364]
+  Advanced:
+    --df-detect None|Thickness|Length|Both [None]
+        Enable double feed error due to skew, thickness or length.
