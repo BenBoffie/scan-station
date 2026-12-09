@@ -186,6 +186,15 @@ def main():
     after = sum(len(d["pages"]) for d in get("/api/state")["docs"])
     check(not s["error"] and after == before + 1, f"flatbed scan gives one page: {s['error'] or s['message']}")
 
+    # ---- no scanner: the scan is refused before any document is made
+    os.environ["FAKE_DEVICES"] = ""
+    before = len(get("/api/state")["docs"])
+    r = post("/api/scan", {"source": "ADF Duplex", "mode": "Gray", "resolution": 300, "paper": "A4",
+                           "split": 0, "into": "new"})
+    check(r.status_code == 409 and "not found" in r.get_json()["error"], "scan refused with no scanner")
+    check(len(get("/api/state")["docs"]) == before, "no empty document left behind")
+    check(not get("/api/scanner")["found"], "scanner check reports none")
+
     server.shutdown()
     print("PASS")
 

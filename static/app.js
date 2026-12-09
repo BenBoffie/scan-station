@@ -20,6 +20,7 @@ const STATUS = {
   rejected: ["Paperless rejected it", "bad"],
 };
 const EDITABLE = new Set(["draft", "failed"]);
+let scannerReady = false;  // scanning is offered only once a scanner has been found
 
 async function api(path, options = {}) {
   const resp = await fetch(path, {
@@ -96,10 +97,11 @@ function render() {
   // scan bar: "more" adds to the open document; "new" starts new documents
   const canAdd = doc && EDITABLE.has(doc.status) && doc.pages.length > 0;
   const split = Number($("split").value || 0);
-  $("scan-new").disabled = scan.running;
+  $("scan-new").disabled = scan.running || !scannerReady;
+  $("scan-new").title = scannerReady ? "" : "No scanner found yet";
   $("scan-new").textContent = scan.running ? "Scanning…" : split === 0 ? "Scan as new document" : "Scan as new documents";
   $("scan-more").hidden = !canAdd;
-  $("scan-more").disabled = scan.running;
+  $("scan-more").disabled = scan.running || !scannerReady;
   if (canAdd) $("scan-more").textContent = `Scan more into document ${doc.number}`;
   const status = $("status");
   status.className = "status" + (scan.running ? " busy" : "") + (scan.error ? " error" : "");
@@ -726,6 +728,11 @@ async function checkScanner() {
   scanner = await api("/api/scanner").catch(() => ({ found: false, detail: "Could not check", devices: [] }));
   $("scanner").textContent = scanner.found ? `Ready: ${scanner.detail}` : scanner.detail;
   $("scanner").className = scanner.found ? "muted" : "error";
+  scannerReady = !!scanner.found;
+  render();
+  // Keep looking while there is none, so plugging one in enables scanning.
+  clearTimeout(checkScanner.again);
+  if (!scanner.found) checkScanner.again = setTimeout(checkScanner, 15000);
   $("untested").hidden = !scanner.found || scanner.tested;
   // Offer only the sides this scanner can do.
   if (scanner.found && scanner.sources) {

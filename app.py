@@ -1069,6 +1069,11 @@ def start_scan():
     if (settings["source"] not in SOURCES or settings["mode"] not in MODES
             or settings["resolution"] not in RESOLUTIONS or settings["paper"] not in PAPER):
         return jsonify({"error": "Unknown scan setting"}), 400
+    if scan_status["running"]:
+        return jsonify({"error": "Already scanning"}), 409
+    device, detail, _ = find_device()  # before making a document, so a failed scan leaves none
+    if not device:
+        return jsonify({"error": detail}), 409
     with lock:
         if scan_status["running"]:
             return jsonify({"error": "Already scanning"}), 409
