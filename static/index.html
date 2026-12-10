@@ -16,6 +16,7 @@
 <header>
   <h1>Scan Station</h1> <span class="muted subtitle">for Paperless-ngx</span>
   <span id="scanner" class="pill">Looking for the scanner…</span>
+  <button id="scanner-again" class="link scanner-again" type="button" hidden>Look again</button>
   <span id="untested" class="badge" hidden title="Scan Station has only been tested with the Canon DR-C125">Untested scanner
     <a href="https://github.com/BenBoffie/scan-station/issues" target="_blank" rel="noopener">Report how it goes</a></span>
   <button id="open-settings" class="header-button" aria-label="Settings"><span class="gear" aria-hidden="true">⚙</span><span class="label"> Settings</span></button>
@@ -226,9 +227,10 @@
             <span class="hint">For scanners that deliver pages sideways or upside down.</span></label>
           <label class="check"><input id="s-scanner_button.enabled" type="checkbox"> Scan when the scanner's own button is pressed
             <span class="hint">While on, Scan Station checks the scanner every second, so other apps can't use it.</span></label>
-          <label>The button scans with <select id="s-scanner_button.preset"></select>
-            <span class="hint">Not the options on screen: the button works with no page open. To choose
-            how a button scan splits into documents, save a preset and pick it here.</span></label>
+          <label>The button scans with the preset <select id="s-scanner_button.preset"></select>
+            <span class="hint">Not the options on screen: the button works with no page open. Default
+            scans the whole load as one document. To change how the button scans, save a preset
+            (or one named Default) and pick it here.</span></label>
           <label class="check"><input id="s-deskew" type="checkbox"> Straighten crooked pages</label>
           <label class="check"><input id="s-double_feed_detection" type="checkbox"> Stop when two sheets feed together</label>
         </fieldset>

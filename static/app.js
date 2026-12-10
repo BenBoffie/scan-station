@@ -215,7 +215,8 @@ function renderPresets() {
       act(() => post(`/api/presets/${p.id}/delete`));
     }, "remove");
     remove.setAttribute("aria-label", `Delete the ${p.name} preset`);
-    wrap.append(run, remove);
+    wrap.append(run);
+    if (p.id !== "default") wrap.append(remove);  // the Default preset stays; saving one named Default changes it
     box.append(wrap);
   }
 }
@@ -260,6 +261,7 @@ async function startScan(body, path = "/api/scan", message = "Getting the scanne
     scanStarting = "";
     render();
   }
+  if (lastError) checkScanner();  // it may have gone since the page last looked
 }
 
 $("preset-add").addEventListener("click", () => {
@@ -919,14 +921,14 @@ function fillSettings(s) {
   fillScannerChoice(s.values.scanner || "");
   const presetChoice = sField("scanner_button.preset");
   presetChoice.innerHTML = "";
-  presetChoice.append(el("option", { value: "", textContent: "The default settings, whole load as one document" }));
-  for (const p of state.presets || []) presetChoice.append(el("option", { value: p.id, textContent: `The ${p.name} preset` }));
+  for (const p of state.presets || []) presetChoice.append(el("option", { value: p.id, textContent: p.name }));
   for (const key of SETTING_IDS) {
     const f = sField(key), v = s.values[key];
     if (key === "scanner") continue;
     if (f.type === "checkbox") f.checked = !!v; else f.value = v;
     if (f.type === "range") showRange(f);
   }
+  if (!presetChoice.value) presetChoice.value = "default";  // its preset was deleted, or none was chosen
   $("s-token").value = "";
   $("s-version").textContent = s.version ? `Version ${s.version}` : "";
   // What the compose file sets can't be changed here; say so plainly, not just in a tooltip.
@@ -1064,6 +1066,9 @@ async function watchChanges() {
   if (polling || document.hidden) return;
   try {
     const now = await api("/api/changes");
+    // A USB device came or went (the scanner unplugged, or switched off and on): look again.
+    if (now.usb && watchChanges.usb && now.usb !== watchChanges.usb) checkScanner();
+    watchChanges.usb = now.usb;
     if (!now.running && now.changes === state.changes) return;
     await flushMeta();  // a title being typed is saved to its own document first
     await refresh();
@@ -1093,8 +1098,16 @@ async function watchChanges() {
 let scanner = { devices: [] };
 
 async function checkScanner() {
-  if (state.scan && state.scan.running) return;
-  scanner = await api("/api/scanner").catch(() => ({ found: false, detail: "Could not check", devices: [] }));
+  if ((state.scan && state.scan.running) || checkScanner.busy) return;
+  checkScanner.busy = true;
+  $("scanner-again").disabled = true;
+  try {
+    scanner = await api("/api/scanner").catch(() => ({ found: false, detail: "Could not check", devices: [] }));
+  } finally {
+    checkScanner.busy = false;
+    $("scanner-again").disabled = false;
+  }
+  $("scanner-again").hidden = !!scanner.found;
   $("scanner").textContent = scanner.detail;
   $("scanner").className = scanner.found ? "pill ready" : "pill error";
   $("scanner").title = scanner.found ? "Ready" : "";
@@ -1123,3 +1136,9 @@ function fillScannerChoice(saved) {
   select.innerHTML = "";
   for (const o of options) select.append(el("option", { value: o.key, textContent: o.text, selected: o.key === saved }));
 }
+
+$("scanner-again").addEventListener("click", () => {
+  $("scanner").textContent = "Looking for the scanner…";
+  $("scanner").className = "pill";
+  checkScanner();
+});

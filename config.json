@@ -44,7 +44,7 @@
   "grey_when_colourless": true,
   "scanner_button": {
     "enabled": false,
-    "preset": ""
+    "preset": "default"
   },
   "barcode_split": {
     "string": "PATCHT"

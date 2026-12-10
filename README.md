@@ -276,9 +276,10 @@ new documents with those options and puts that correspondent, document type and 
 of them. Presets are kept on the server, so your phone and computer share them.
 
 In **Settings**, you can also have the scanner's own button start a scan. It doesn't use the
-options on screen (the button works with no page open): it uses the preset you pick, or the
-default settings with the whole load as one document. To have the button split a pile into
-documents, save a preset with that split and pick it. It's off to start with because Scan
+options on screen (the button works with no page open): it uses the preset you pick. To start
+with that's **Default**, which scans the whole load as one document with the built-in options.
+Default can't be deleted, but saving a preset named Default changes it. To have the button
+split a pile into documents, save a preset with that split and pick it (or save it as Default). It's off to start with because Scan
 Station has to check the scanner every second while it's on. Tested on the DR-C125.
 
 ### Fixing a page

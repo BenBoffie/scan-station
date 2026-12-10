@@ -267,3 +267,4 @@ details.info p { margin-top: .3rem; }
 .sheet input[readonly] { background: var(--soft); color: var(--muted); cursor: not-allowed; }
 .s-version { margin-top: auto; padding: .45rem .7rem; }
 @media (max-width: 640px) { .s-version { display: none; } }
+.scanner-again { font-size: .8rem; color: var(--muted); }

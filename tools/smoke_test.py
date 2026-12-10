@@ -269,10 +269,12 @@ def main():
     check(post("/api/presets", dict(receipts, name=" ")).status_code == 400, "a preset needs a name")
     check(post("/api/presets", dict(receipts, mode="Sepia")).status_code == 400, "a preset with an unknown setting refused")
     r = post("/api/presets", receipts)
-    check(r.status_code == 200 and [p["name"] for p in r.get_json()["presets"]] == ["Receipts"], "preset saved")
+    check(r.status_code == 200 and [p["name"] for p in r.get_json()["presets"]] == ["Default", "Receipts"],
+          "preset saved, after the Default preset")
     r = post("/api/presets", dict(receipts, name="receipts", resolution=300))
     saved = json.loads((data / "presets.json").read_text())
-    check(len(saved) == 1 and saved[0]["resolution"] == 300, "saving under the same name replaces it, in the presets file")
+    check(len(saved) == 2 and saved[1]["resolution"] == 300, "saving under the same name replaces it, in the presets file")
+    saved = saved[1:]  # the Receipts preset
     before = {d["id"] for d in get("/api/state")["docs"]}
     r = post("/api/scan", {**{k: saved[0][k] for k in ("source", "mode", "resolution", "paper", "split")},
                            "into": "new", "meta": saved[0]["meta"]})
@@ -287,7 +289,12 @@ def main():
                                  and not d["meta"]["title"] for d in made),
           f"each of the {len(made)} new documents has the preset's correspondent and tags, and no title")
     r = post(f"/api/presets/{saved[0]['id']}/delete")
-    check(r.status_code == 200 and not r.get_json()["presets"], "preset deleted")
+    check(r.status_code == 200 and [p["id"] for p in r.get_json()["presets"]] == ["default"], "preset deleted")
+    check(post("/api/presets/default/delete").status_code == 400, "the Default preset can't be deleted")
+    default = next(p for p in app.presets if p["id"] == "default")
+    check(default["split"] == 0 and app.button_settings()[0]["split"] == 0
+          and app.CONFIG["scanner_button"]["preset"] == "default",
+          "the scanner button uses the Default preset to start with: whole load as one document")
 
     # ---- rescanning one page: one sheet, the same side kept, in the same place
     def wait_scan():

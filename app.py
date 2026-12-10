@@ -22,6 +22,7 @@ import threading
 import time
 import urllib.parse
 import uuid
+import zlib
 from pathlib import Path
 
 import img2pdf
@@ -227,7 +228,25 @@ def save_presets():
     tmp.replace(PRESETS_FILE)
 
 
+DEFAULT_PRESET = "default"  # always there, first, and the scanner button's preset to start with
+
+
+def ensure_default_preset():
+    """The Default preset: the built-in scan options, whole load as one document. It can't be
+    deleted; saving a preset named Default changes it."""
+    if not any(p["id"] == DEFAULT_PRESET for p in presets):
+        defaults = CONFIG.get("defaults") or BUILT_IN["defaults"]
+        presets.insert(0, {"id": DEFAULT_PRESET, "name": "Default", **{k: defaults[k] for k in
+                           ("source", "mode", "resolution", "paper")}, "split": 0,
+                           "meta": {"correspondent": None, "document_type": None, "tags": []}})
+        try:
+            save_presets()
+        except OSError:
+            pass  # kept in memory; saved with the next preset change
+
+
 presets = load_presets()
+ensure_default_preset()
 # "target" is the document a running scan fills, fixed when it starts (not whatever is
 # selected when it ends).
 scan_status = {"running": False, "pages": 0, "message": "", "error": "", "target": None}
@@ -1816,11 +1835,35 @@ def get_state():
         return jsonify(public_state())
 
 
+_usb = {"at": 0.0, "sig": ""}
+
+
+def usb_signature():
+    """A short fingerprint of the USB devices plugged in, which changes when one is plugged in,
+    unplugged or switched off and on. Read from the system, never from the scanner (asking a
+    scanner can wake or upset it), and at most every 2 seconds. "" where it can't be read."""
+    if time.time() - _usb["at"] < 2:
+        return _usb["sig"]
+    text = ""
+    try:
+        if Path("/dev/bus/usb").is_dir():  # Linux and the container
+            text = ",".join(sorted(str(p) for p in Path("/dev/bus/usb").glob("*/*")))
+        elif MAC:  # each device's name, place and id (a new id after a replug)
+            out = subprocess.run(["/usr/sbin/ioreg", "-p", "IOUSB", "-w0"], capture_output=True,
+                                 text=True, timeout=5).stdout
+            text = ",".join(" ".join(m) for m in re.findall(r"\+-o (.+?)\s+<class \w+, (id 0x[0-9a-f]+)", out))
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    _usb.update(at=time.time(), sig=format(zlib.crc32(text.encode()), "x") if text else "")
+    return _usb["sig"]
+
+
 @app.get("/api/changes")
 def get_changes():
     """Cheap enough to ask every few seconds: has anything changed, and is a scan running?
-    A scan from the scanner's button, or from another device, starts without the page."""
-    return jsonify({"changes": changes, "running": scan_status["running"]})
+    A scan from the scanner's button, or from another device, starts without the page.
+    usb changes when a USB device comes or goes, so the page looks for the scanner again."""
+    return jsonify({"changes": changes, "running": scan_status["running"], "usb": usb_signature()})
 
 
 @app.get("/api/scanner")
@@ -1939,7 +1982,8 @@ BUTTON_EVERY = 1.0
 
 def button_settings():
     cfg = CONFIG.get("scanner_button", {})
-    preset = next((p for p in presets if p["id"] == cfg.get("preset")), None)
+    preset = (next((p for p in presets if p["id"] == cfg.get("preset")), None)
+              or next((p for p in presets if p["id"] == DEFAULT_PRESET), None))
     settings, problem = scan_settings({**(preset or {**CONFIG["defaults"], "split": 0}), "into": "new"})
     if settings and preset:
         settings["meta"] = clean_meta(preset.get("meta"))
@@ -2107,6 +2151,8 @@ def add_preset():
 
 @app.post("/api/presets/<preset_id>/delete")
 def delete_preset(preset_id):
+    if preset_id == DEFAULT_PRESET:
+        return jsonify({"error": "The Default preset can't be deleted. To change it, save a preset named Default"}), 400
     with lock:
         presets[:] = [p for p in presets if p["id"] != preset_id]
         save_presets()
