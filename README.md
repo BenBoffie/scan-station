@@ -106,6 +106,16 @@ You don't need a scanner at all to use photos from your phone.
    right, then *My Profile*), and `SCANSTATION_PASSWORD` to a password of your choosing. Stack
    variables in Portainer or an `.env` file both work.
 3. Open `http://your-server:8765`, log in, and check it says the scanner is ready.
+4. If you open Paperless at a different address from the one Scan Station uses (say
+   `https://paperless.example.com` rather than `http://paperless:8000`), put it in Settings
+   under **Address you open Paperless at**, or set `SCANSTATION_PAPERLESS_LINK_URL`, so
+   **Open in Paperless** works.
+
+You can also leave `SCANSTATION_PAPERLESS_URL` and `SCANSTATION_TOKEN` out and type both into
+Settings. The token is then kept in the data folder, readable only by Scan Station, and is
+forgotten if the address is changed, so someone who knows the login can't send it elsewhere.
+Whatever the compose file sets stays locked in Settings. If the token is in the compose file,
+the address needs to be too.
 
 These are the settings you can pass in:
 
@@ -114,6 +124,7 @@ These are the settings you can pass in:
 | `SCANSTATION_PASSWORD` | The login password. Required. Use `SCANSTATION_PASSWORD_FILE` instead to read it from a file, such as a Docker secret |
 | `SCANSTATION_TOKEN` | Your Paperless API token. `SCANSTATION_TOKEN_FILE` reads it from a file |
 | `SCANSTATION_PAPERLESS_URL` | Where the container can reach Paperless. When it's set here, nobody can change it from the Settings page, so someone who knows the login can't point your token at another server. If you leave it out, set the address in Settings instead |
+| `SCANSTATION_PAPERLESS_LINK_URL` | The address your browser opens Paperless at, for the **Open in Paperless** links, if it differs from `SCANSTATION_PAPERLESS_URL`. Can also be set in Settings |
 | `SCANSTATION_HTTPS` | Set to `1` if you reach it over HTTPS, so the login cookie is only ever sent over HTTPS |
 | `SCANSTATION_NO_LOGIN` | Set to `1` to turn the login off. Only do this if a reverse proxy in front of it already asks for a login |
 | `SCANSTATION_COPY_DIR` | A folder in the container (one you mount) to keep a copy of every PDF uploaded. The Settings page can't change it, so nobody who knows the login can make it write anywhere else |

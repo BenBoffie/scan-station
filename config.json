@@ -1,5 +1,6 @@
 {
   "paperless_url": "",
+  "paperless_link_url": "",
   "keychain_service": "scan-station",
   "keychain_account": "paperless-token",
   "port": 8765,

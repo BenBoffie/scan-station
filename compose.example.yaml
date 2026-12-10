@@ -12,6 +12,8 @@ services:
       # If Paperless has PAPERLESS_URL set, also give Paperless PAPERLESS_ALLOWED_HOSTS: paperless,
       # or it refuses this address with 400 Bad Request.
       SCANSTATION_PAPERLESS_URL: http://paperless:8000
+      # Where your browser opens Paperless, for the Open in Paperless links (or set it in Settings).
+      # SCANSTATION_PAPERLESS_LINK_URL: https://paperless.example.com
       SCANSTATION_TOKEN: ${PAPERLESS_TOKEN}
       SCANSTATION_PASSWORD: ${SCANSTATION_PASSWORD}
       # Set to 1 when you reach it over HTTPS (a reverse proxy), so the login cookie is HTTPS only.

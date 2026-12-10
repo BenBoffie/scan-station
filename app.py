@@ -78,6 +78,8 @@ def base_config():
     config = merge(BUILT_IN, PROFILE.get("settings", {}))
     if os.environ.get("SCANSTATION_PAPERLESS_URL"):
         config["paperless_url"] = os.environ["SCANSTATION_PAPERLESS_URL"].strip()
+    if os.environ.get("SCANSTATION_PAPERLESS_LINK_URL"):
+        config["paperless_link_url"] = os.environ["SCANSTATION_PAPERLESS_LINK_URL"].strip()
     return config
 
 
@@ -1296,7 +1298,8 @@ def run_scan(settings, found=None):
 # or on Linux the Secret Service (GNOME Keyring, KWallet) through secret-tool. It reaches each
 # tool on standard input, so it never shows in the process list, and is never written to a file.
 # SCANSTATION_TOKEN (or SCANSTATION_TOKEN_FILE) overrides both, for containers and machines
-# with no secret store, and for tests.
+# with no secret store, and for tests. On the network (the container) there is no secret store,
+# so a token typed into Settings is kept in the data folder, readable only by Scan Station.
 
 MAC = sys.platform == "darwin"
 TOKEN_STORE = "macOS Keychain" if MAC else "system keyring"
@@ -1323,12 +1326,18 @@ def token_problem():
         return str(exc)
 
 
+def token_file():
+    return DATA / ".paperless_token"
+
+
 def token_saved():
     """True if a token is saved (on the Mac, reads the item's attributes, not the secret)."""
     if token_problem():
         return False
     if env_secret("SCANSTATION_TOKEN"):
         return True
+    if SERVER:
+        return token_file().exists() and bool(token_file().read_text().strip())
     if MAC:
         out = subprocess.run(
             ["/usr/bin/security", "find-generic-password", "-s", CONFIG["keychain_service"],
@@ -1349,6 +1358,17 @@ def save_token(value):
     """
     if not re.fullmatch(r"[A-Za-z0-9]{20,200}", value):
         raise ValueError("That does not look like a Paperless token (letters and digits only)")
+    if SERVER and env_secret("SCANSTATION_TOKEN"):
+        raise ValueError("The token is set by SCANSTATION_TOKEN in the compose file: change it there")
+    if SERVER:
+        DATA.mkdir(parents=True, exist_ok=True)
+        tmp = DATA / ".paperless_token.tmp"
+        tmp.unlink(missing_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(value)
+        tmp.replace(token_file())
+        return
     if MAC:
         command = (f"add-generic-password -U -s {CONFIG['keychain_service']} "
                    f"-a {CONFIG['keychain_account']} -l 'Paperless token (Scan Station)' -w {value}\n")
@@ -1364,6 +1384,11 @@ def save_token(value):
 def token():
     if env_secret("SCANSTATION_TOKEN"):
         return env_secret("SCANSTATION_TOKEN")
+    if SERVER:
+        saved = token_file().read_text().strip() if token_file().exists() else ""
+        if not saved:
+            raise RuntimeError("No Paperless token saved. Add one in Settings.")
+        return saved
     if MAC:
         out = subprocess.run(
             ["/usr/bin/security", "find-generic-password", "-s", CONFIG["keychain_service"],
@@ -1577,8 +1602,7 @@ def worker():
                         Path(doc["pdf"]).unlink(missing_ok=True)
                         related = task_document(info)
                         doc.update(status="done", message="In Paperless", pdf=None,
-                                   document_url=(f"{CONFIG['paperless_url'].rstrip('/')}"
-                                                 f"/documents/{related}/details") if related else None)
+                                   document_url=document_link(related) if related else None)
                         if doc["document_url"]:
                             note_sent_url(doc["id"], doc["document_url"])
                     elif status in ("FAILURE", "REVOKED"):
@@ -1611,9 +1635,29 @@ def start_worker():
 
 # ---------------------------------------------------------------- routes
 
+def link_base():
+    """Where the user's browser opens Paperless: the API's address unless a link address is set
+    (in a container the API address is often an internal one, like http://paperless:8000)."""
+    return (CONFIG.get("paperless_link_url") or CONFIG["paperless_url"]).rstrip("/")
+
+
+def document_link(number):
+    return f"{link_base()}/documents/{number}/details"
+
+
+def with_links(docs):
+    """Documents with their Open in Paperless links built from the current link address, so
+    changing it fixes links already made."""
+    out = []
+    for doc in docs:
+        found = re.search(r"/documents/(\d+)/details$", doc.get("document_url") or "")
+        out.append({**doc, "document_url": document_link(found.group(1))} if found else doc)
+    return out
+
+
 def public_state():
     return {
-        "docs": state["docs"],
+        "docs": with_links(state["docs"]),
         "current": state["current"],
         "scan": scan_status,
         "options": {"sources": SOURCES, "modes": MODES, "resolutions": RESOLUTIONS,
@@ -1663,6 +1707,7 @@ def password_mark():
 
 
 if SERVER:
+    TOKEN_STORE = "data folder"
     app.secret_key = session_key()
     app.config.update(SESSION_COOKIE_NAME="scanstation", SESSION_COOKIE_HTTPONLY=True,
                       SESSION_COOKIE_SAMESITE="Lax",
@@ -2477,6 +2522,7 @@ def page_image(page_id, kind):
 
 SETTINGS = {
     "paperless_url": ("url", None),
+    "paperless_link_url": ("linkurl", None),
     "scanner": ("scanner", None),
     "rotate_degrees": ("choice", [0, 90, 180, 270]),
     "deskew": ("bool", None),
@@ -2530,6 +2576,7 @@ def get_settings():
                     "token_from_env": not token_problem() and bool(env_secret("SCANSTATION_TOKEN")),
                     "token_problem": token_problem(),
                     "paperless_url_from_env": bool(os.environ.get("SCANSTATION_PAPERLESS_URL")),
+                    "link_url_from_env": bool(os.environ.get("SCANSTATION_PAPERLESS_LINK_URL")),
                     "copy_dir_from_env": os.environ.get("SCANSTATION_COPY_DIR", ""),
                     "server": SERVER, "login": LOGIN})
 
@@ -2537,6 +2584,7 @@ def get_settings():
 @app.post("/api/settings")
 def set_settings():
     body = request.get_json().get("values") or {}
+    forget_token = False
     user = DATA / "config.json"
     overrides = json.loads(user.read_text()) if user.exists() else {}
     for path, value in body.items():
@@ -2553,6 +2601,19 @@ def set_settings():
                 continue
             if not re.fullmatch(r"https?://[^\s/]+(/[^\s]*)?", value):
                 return jsonify({"error": "The Paperless address should start with https:// (or http://)"}), 400
+            if SERVER and value != CONFIG["paperless_url"].rstrip("/"):
+                if env_secret("SCANSTATION_TOKEN"):
+                    # The compose file's token must not be sent to an address someone typed here.
+                    return jsonify({"error": "The token is set in the compose file, so the address must "
+                                             "be too: set SCANSTATION_PAPERLESS_URL"}), 400
+                # A saved token goes no further than the address it was saved for.
+                forget_token = True
+        elif kind == "linkurl":
+            value = str(value or "").strip().rstrip("/")
+            if os.environ.get("SCANSTATION_PAPERLESS_LINK_URL"):
+                continue  # set by the compose file
+            if value and not re.fullmatch(r"https?://[^\s/]+(/[^\s]*)?", value):
+                return jsonify({"error": "The address for links should start with https:// (or http://)"}), 400
         elif kind == "bool":
             value = bool(value)
         elif kind == "preset":
@@ -2592,6 +2653,11 @@ def set_settings():
     overrides = {k: v for k, v in overrides.items() if v != {}}
     with lock:
         write_overrides(overrides)
+    if forget_token and token_file().exists():
+        token_file().unlink()
+        reply = get_settings().get_json()
+        reply["token_forgotten"] = True
+        return jsonify(reply)
     return get_settings()
 
 
@@ -2601,7 +2667,7 @@ def reset_settings():
     user = DATA / "config.json"
     overrides = json.loads(user.read_text()) if user.exists() else {}
     for path in SETTINGS:
-        if path in ("paperless_url", "scanner"):
+        if path in ("paperless_url", "paperless_link_url", "scanner"):
             continue
         keys = path.split(".")
         target = overrides

@@ -376,6 +376,49 @@ def main():
     live = app.live_meta({"correspondent": 3, "document_type": 9, "tags": [3, 12]})
     check(live == {"correspondent": 3, "document_type": None, "tags": [3]},
           f"a preset's ids Paperless no longer has are dropped for the button: {live}")
+
+    # ---- Open in Paperless links use the address the browser opens Paperless at
+    done_doc = next(d for d in get("/api/state")["docs"] if d.get("document_url"))
+    check(post("/api/settings", {"values": {"paperless_link_url": "https://vault.example.ts.net/"}}).status_code == 200,
+          "link address set")
+    linked = next(d for d in get("/api/state")["docs"] if d["id"] == done_doc["id"])
+    check(linked["document_url"] == "https://vault.example.ts.net/documents/7/details",
+          f"Open in Paperless uses the link address, even for a document already sent ({linked['document_url']})")
+    check(post("/api/settings", {"values": {"paperless_link_url": "paperless"}}).status_code == 400,
+          "a link address that isn't one refused")
+    check(post("/api/settings", {"values": {"paperless_link_url": ""}}).status_code == 200
+          and next(d for d in get("/api/state")["docs"] if d["id"] == done_doc["id"])["document_url"]
+          .startswith(get("/api/settings")["values"]["paperless_url"]), "blank link address: links use the API address")
+
+    # ---- In the container (on the network), a token typed into Settings is kept in the data folder
+    env_token = os.environ.pop("SCANSTATION_TOKEN", None)
+    app.SERVER = True
+    try:
+        r = post("/api/settings/token", {"token": TOKEN})
+        kept = app.token_file()
+        check(r.status_code == 200 and r.get_json()["token_saved"] and kept.exists()
+              and kept.stat().st_mode & 0o777 == 0o600 and app.token() == TOKEN,
+              "container: token saved in the data folder, readable only by Scan Station")
+        check(post("/api/settings/test").get_json()["ok"], "container: connection test passes with the saved token")
+        address = get("/api/settings")["values"]["paperless_url"]
+        r = post("/api/settings", {"values": {"paperless_url": "http://elsewhere.example:8000"}})
+        check(r.status_code == 200 and r.get_json().get("token_forgotten") and not kept.exists(),
+              "container: changing the address forgets the saved token")
+        post("/api/settings", {"values": {"paperless_url": address}})
+        post("/api/settings/token", {"token": TOKEN})
+        os.environ["SCANSTATION_TOKEN"] = TOKEN
+        r = post("/api/settings", {"values": {"paperless_url": "http://elsewhere.example:8000"}})
+        check(r.status_code == 400 and "SCANSTATION_PAPERLESS_URL" in r.get_json()["error"],
+              "container: with the token in the compose file, the address can't be changed here")
+        check(post("/api/settings/token", {"token": TOKEN}).status_code == 400,
+              "container: a token set in the compose file can't be replaced from Settings")
+    finally:
+        app.SERVER = False
+        kept.unlink(missing_ok=True)
+        if env_token:
+            os.environ["SCANSTATION_TOKEN"] = env_token
+        else:
+            os.environ.pop("SCANSTATION_TOKEN", None)
     import requests
     bad = requests.models.Response()
     bad.status_code, bad.headers["Content-Type"] = 400, "text/html; charset=utf-8"

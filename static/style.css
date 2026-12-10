@@ -262,3 +262,6 @@ details.info p { margin-top: .3rem; }
   .s-nav button { white-space: nowrap; }
   .s-sections { padding: 1rem; }
 }
+
+/* A setting the compose file locks: looks unavailable, not broken. */
+.sheet input[readonly] { background: var(--soft); color: var(--muted); cursor: not-allowed; }

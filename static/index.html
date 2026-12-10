@@ -192,13 +192,20 @@
       <div class="s-sections">
         <fieldset id="s-sec-paperless">
           <legend>Paperless</legend>
-          <label>Address <input id="s-paperless_url" type="url" placeholder="https://paperless.example.com" required></label>
+          <label>Address <input id="s-paperless_url" type="url" placeholder="https://paperless.example.com" required>
+            <span id="s-url-note" class="hint" hidden></span>
+          </label>
+          <label id="s-link-row" hidden>Address you open Paperless at
+            <input id="s-paperless_link_url" type="url" placeholder="Blank: the same as above">
+            <span id="s-link-note" class="hint">For the Open in Paperless links. In a container the address
+            above is often an internal one, like http://paperless:8000, that your browser can't open.</span>
+          </label>
           <label>API token
             <input id="s-token" type="password" placeholder="Paste a new token to replace the saved one">
             <span id="s-token-state" class="hint"></span>
           </label>
-          <p class="hint">In Paperless: your name at the top right, <em>My Profile</em>, then the token's
-          copy button. It's kept in the <span id="s-store">system keyring</span>, never in a file.</p>
+          <p class="hint" id="s-token-help">In Paperless: your name at the top right, <em>My Profile</em>, then the token's
+          copy button. <span id="s-store-note">It's kept in the system keyring, never in a file.</span></p>
           <div class="row"><button type="button" id="s-test">Test connection</button>
             <span id="s-test-result" class="hint" aria-live="polite"></span></div>
         </fieldset>
