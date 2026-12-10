@@ -25,7 +25,10 @@ USER scanstation
 ENV SCANSTATION_HOST=0.0.0.0 \
     SCANSTATION_PORT=8765 \
     SCANSTATION_DATA=/data \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    SANE_USB_WORKAROUND=1
+# SANE_USB_WORKAROUND: on many servers' USB controllers (seen on a Synology NAS) a USB scanner
+# answered only the first scanimage after switching on, then "Pipe error" until power-cycled.
 VOLUME /data
 EXPOSE 8765
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
