@@ -607,6 +607,151 @@ def ingest(png_path, batch, settings, side):
     }
 
 
+# ---------------------------------------------------------------- duplicates
+#
+# Paperless only refuses a file identical to one it has, which a rescan never is. So the first
+# page of everything uploaded is kept as a small ink mask (150 dpi, black and white, about 30 KB),
+# and a document about to be uploaded is compared with them: a quick rough look first, then the
+# two pages are lined up (shift and a slight turn) and patches of ink found in one but not the
+# other are counted. A rescan of the same paper leaves almost none; next month's bill from the
+# same company leaves one for every changed figure.
+
+SENT_DIR = DATA / "sent"
+SENT_KEEP = 500           # documents remembered
+DUP_DPI = 150
+DUP_PATCHES = 8           # fewer changed patches than this looks like the same paper
+
+
+def ink_mask(page):
+    """The page's ink at DUP_DPI, margins dropped, as an L image (255 ink, 0 paper)."""
+    with Image.open(page_dir(page["id"]) / "original.png") as img:
+        return mask_of(img, page.get("resolution") or 300)
+
+
+def mask_of(img, resolution):
+    grey = ImageOps.grayscale(img)
+    w, h = grey.size
+    grey = grey.crop((int(w * .04), int(h * .04), int(w * .96), int(h * .96)))
+    scale = DUP_DPI / resolution
+    grey = grey.resize((max(1, round(grey.width * scale)), max(1, round(grey.height * scale))), Image.BOX)
+    return grey.point(lambda v: 255 if v < 150 else 0)
+
+
+def rough_print(mask):
+    """24 by 34 average ink, scaled to mean 0 and spread 1: the quick first look."""
+    small = list(mask.resize((24, 34), Image.BOX).getdata())
+    mean = sum(small) / len(small)
+    spread = (sum((v - mean) ** 2 for v in small) / len(small)) ** 0.5 or 1
+    return [round((v - mean) / spread, 3) for v in small]
+
+
+def rough_distance(a, b, w=24, h=34):
+    best = 9.0
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            total = count = 0
+            for y in range(max(0, dy), min(h, h + dy)):
+                row_a, row_b = y * w, (y - dy) * w - dx
+                for x in range(max(0, dx), min(w, w + dx)):
+                    total += abs(a[row_a + x] - b[row_b + x])
+                    count += 1
+            best = min(best, total / count)
+    return best
+
+
+def _difference(a, b):
+    return sum(i * n for i, n in enumerate(ImageChops.difference(a, b).histogram()))
+
+
+def _best_shift(a, b, reach, start=(0, 0)):
+    return min(((dx, dy) for dy in range(start[1] - reach, start[1] + reach + 1)
+                for dx in range(start[0] - reach, start[0] + reach + 1)),
+               key=lambda s: _difference(a, ImageChops.offset(b, *s)))
+
+
+def changed_patches(a, b):
+    """How many 2 mm patches of ink are in one mask and not near the same ink in the other,
+    once b is lined up with a."""
+    if abs(a.width - b.width) > a.width * .1 or abs(a.height - b.height) > a.height * .1:
+        return 10 ** 6                    # a different size of paper
+    b = b.resize(a.size, Image.BOX)
+    a25, b25 = (m.resize((m.width // 6, m.height // 6), Image.BOX) for m in (a, b))
+    dx, dy = _best_shift(a25, b25, 4)
+    a50 = a.resize((a.width // 3, a.height // 3), Image.BOX)
+    best = None
+    for tenth in range(-6, 7):            # up to 0.6 degrees either way
+        turned = b.resize(a50.size, Image.BOX).rotate(tenth / 10, resample=Image.BILINEAR)
+        shift = _best_shift(a50, turned, 1, (dx * 2, dy * 2))
+        score = _difference(a50, ImageChops.offset(turned, *shift))
+        if best is None or score < best[0]:
+            best = (score, tenth / 10, shift)
+    _, angle, (dx, dy) = best
+    b = b.rotate(angle, resample=Image.BILINEAR).point(lambda v: 255 if v > 127 else 0)
+    b = ImageChops.offset(b, *_best_shift(a, b, 2, (dx * 3, dy * 3)))
+    diff = ImageChops.lighter(ImageChops.subtract(a, b.filter(ImageFilter.MaxFilter(5))),
+                              ImageChops.subtract(b, a.filter(ImageFilter.MaxFilter(5))))
+    edge = DUP_DPI // 6                   # the band the shift wrapped round
+    diff = diff.crop((edge, edge, diff.width - edge, diff.height - edge))
+    patches = diff.resize((max(1, diff.width // 12), max(1, diff.height // 12)), Image.BOX)
+    return sum(patches.histogram()[26:])
+
+
+def load_sent():
+    try:
+        return json.loads((SENT_DIR / "index.json").read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def remember_sent(doc, page):
+    """Keep the first page's ink and a rough print of an uploaded document. Never fails an upload."""
+    try:
+        mask = ink_mask(page)
+        SENT_DIR.mkdir(parents=True, exist_ok=True)
+        mask.convert("1").save(SENT_DIR / f"{doc['id']}.png", optimize=True)
+        sent = [e for e in load_sent() if e["id"] != doc["id"]]
+        sent.append({"id": doc["id"], "number": doc["number"], "name": pdf_name(doc["meta"]),
+                     "at": time.time(), "print": rough_print(mask), "url": None})
+        for old in sent[:-SENT_KEEP]:
+            (SENT_DIR / f"{old['id']}.png").unlink(missing_ok=True)
+        tmp = SENT_DIR / "index.tmp"
+        tmp.write_text(json.dumps(sent[-SENT_KEEP:]))
+        tmp.replace(SENT_DIR / "index.json")
+    except Exception:
+        pass
+
+
+def note_sent_url(doc_id, url):
+    try:
+        sent = load_sent()
+        for entry in sent:
+            if entry["id"] == doc_id:
+                entry["url"] = url
+        tmp = SENT_DIR / "index.tmp"
+        tmp.write_text(json.dumps(sent))
+        tmp.replace(SENT_DIR / "index.json")
+    except Exception:
+        pass
+
+
+def looks_sent(mask, sent, skip=()):
+    """The earlier upload this page looks like, or None."""
+    rough = rough_print(mask)
+    close = sorted(((rough_distance(rough, e["print"]), e) for e in sent if e["id"] not in skip),
+                   key=lambda pair: pair[0])
+    for distance, entry in close[:3]:
+        if distance > 0.2:  # rescans measure under 0.1
+            break
+        try:
+            with Image.open(SENT_DIR / f"{entry['id']}.png") as old:
+                earlier = old.convert("L")
+        except OSError:
+            continue
+        if changed_patches(mask, earlier) < DUP_PATCHES:
+            return entry
+    return None
+
+
 # ---------------------------------------------------------------- photos
 
 # A phone photo of a page stands in for a scan: find the sheet, flatten it square, and even out
@@ -1198,6 +1343,7 @@ def upload(doc):
     except Exception:
         pdf_path.unlink(missing_ok=True)  # the pages are still in the draft
         raise
+    remember_sent(doc, pages[0])  # for the duplicate warning; the pages are still here
     return task_id, pdf_path
 
 
@@ -1272,6 +1418,8 @@ def worker():
                         doc.update(status="done", message="In Paperless", pdf=None,
                                    document_url=(f"{CONFIG['paperless_url'].rstrip('/')}"
                                                  f"/documents/{related}/details") if related else None)
+                        if doc["document_url"]:
+                            note_sent_url(doc["id"], doc["document_url"])
                     elif status in ("FAILURE", "REVOKED"):
                         doc.update(status="rejected",
                                    message=f"Paperless could not process it: {task_reason(info)}. "
@@ -1686,6 +1834,38 @@ def set_meta(doc_id):
             "tags": [int(t) for t in body.get("tags") or []],
         }
         return ok()
+
+
+@app.post("/api/duplicates")
+def duplicates():
+    """Which of these documents look like something already uploaded, or like an earlier one
+    in the same list. A warning only: the upload is the user's call."""
+    ids = request.get_json().get("ids") or []
+    with lock:
+        docs = [(d["id"], d["number"], next((dict(p) for p in d["pages"] if not p["excluded"]), None))
+                for d in state["docs"] if d["id"] in ids and d["status"] in ("draft", "failed")]
+    docs.sort(key=lambda d: ids.index(d[0]))
+    sent, earlier, found = load_sent(), [], []
+    for doc_id, number, page in docs:
+        if page is None:
+            continue
+        try:
+            mask = ink_mask(page)
+        except OSError:
+            continue
+        like = looks_sent(mask, sent, skip={doc_id})
+        if like:
+            found.append({"id": doc_id, "number": number, "like": {
+                "number": like["number"], "name": like["name"], "url": like.get("url"),
+                "at": time.strftime("%-d %b %Y", time.localtime(like["at"]))}})
+        else:
+            rough = rough_print(mask)
+            twin = next((n for n, m, r in earlier if rough_distance(rough, r) <= 0.2
+                         and changed_patches(mask, m) < DUP_PATCHES), None)
+            if twin:
+                found.append({"id": doc_id, "number": number, "twin": twin})
+        earlier.append((number, mask, rough_print(mask)))
+    return jsonify({"duplicates": found})
 
 
 @app.get("/api/docs/<doc_id>/pdf")

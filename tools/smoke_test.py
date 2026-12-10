@@ -349,6 +349,20 @@ def main():
           f"a copy of the uploaded PDF saved in the folder ({[f.name for f in saved]})")
     check(post("/api/settings", {"values": {"copy_folder": ""}}).status_code == 200, "copy folder cleared")
 
+    # ---- duplicate warning: a page scanned again looks like the upload; a new one doesn't
+    sent = json.loads((data / "sent" / "index.json").read_text())
+    check(len(sent) >= 3 and all((data / "sent" / f"{e['id']}.png").exists() for e in sent),
+          f"first pages of {len(sent)} uploads remembered")
+    again, = scan_kinds("text", "Gray")
+    again_doc = get("/api/state")["current"]
+    fresh = scan_kinds("water", "Color")
+    fresh_doc = get("/api/state")["current"]
+    started = time.time()
+    found = post("/api/duplicates", {"ids": [again_doc, fresh_doc]}).get_json()["duplicates"]
+    check([d["id"] for d in found] == [again_doc] and found[0]["like"]["at"],
+          f"the page scanned again is flagged, the new one isn't ({len(found)} found, {time.time() - started:.1f} s)")
+    check(post("/api/duplicates", {"ids": []}).get_json()["duplicates"] == [], "nothing to check, nothing found")
+
     server.shutdown()
     print("PASS")
 

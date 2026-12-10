@@ -403,6 +403,7 @@ $("b-discard").addEventListener("click", async () => {
 
 $("b-send").addEventListener("click", async () => {
   const ids = [...selected];
+  if (!(await duplicatesOk(ids))) return;
   await act(() => post("/api/send-selected", { ids }));
   selected.clear();
   render();
@@ -529,9 +530,36 @@ $("photo-input").addEventListener("change", (e) => {
   if (files.length) sendPhotos(files);
 });
 $("new-doc").addEventListener("click", () => act(() => post("/api/docs")));
-$("send-all").addEventListener("click", () => act(() => post("/api/send-all")));
+$("send-all").addEventListener("click", async () => {
+  const ids = state.docs.filter((d) => EDITABLE.has(d.status) && included(d).length).map((d) => d.id);
+  if (await duplicatesOk(ids)) act(() => post("/api/send-all"));
+});
 $("clear-finished").addEventListener("click", () => act(() => post("/api/docs/clear-finished")));
-$("send").addEventListener("click", () => act(() => post(`/api/docs/${state.current}/send`)));
+$("send").addEventListener("click", async () => {
+  const id = state.current;
+  if (await duplicatesOk([id])) act(() => post(`/api/docs/${id}/send`));
+});
+
+// Before uploading, say if a document looks like one already uploaded (a rescan of the same
+// paper), and let the user decide. If the check itself fails, the upload goes ahead.
+async function duplicatesOk(ids) {
+  if (!ids.length) return true;
+  const status = $("status");
+  status.className = "status busy";
+  status.textContent = "Checking for documents already uploaded…";
+  let found = [];
+  try {
+    found = (await post("/api/duplicates", { ids })).duplicates;
+  } catch (err) {
+    found = [];
+  }
+  render();
+  if (!found.length) return true;
+  const lines = found.map((d) => d.like
+    ? `Document ${d.number} looks like "${d.like.name}", uploaded ${d.like.at}.`
+    : `Document ${d.number} looks like document ${d.twin}, in the same upload.`);
+  return confirm(`${lines.join("\n")}\n\nIt may be the same paper scanned again. Upload anyway?`);
+}
 $("download").addEventListener("click", () => { location.href = `/api/docs/${state.current}/pdf`; });
 $("discard").addEventListener("click", async () => {
   const doc = currentDoc();
