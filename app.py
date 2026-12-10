@@ -1260,9 +1260,11 @@ def run_scan(settings, found=None):
             else:
                 scan_status.update(message=f"Page rescanned in document {doc['number']}.", error="")
             return
+        meta = settings.get("meta")
+        if meta and settings.get("check_meta"):  # the scanner button's preset: after the scan, not before
+            meta = live_meta(meta)
         with lock:
-            numbers = place_pages(pages, settings["into"], settings["split"], 2 if duplex else 1,
-                                  settings.get("meta"))
+            numbers = place_pages(pages, settings["into"], settings["split"], 2 if duplex else 1, meta)
             save_state()
 
         kept = sum(1 for p in pages if (DRAFT / p["id"]).exists())
@@ -1373,21 +1375,21 @@ def token():
     return out.stdout.strip()
 
 
-def paperless(method, path, **kwargs):
+def paperless(method, path, timeout=120, **kwargs):
     if not CONFIG.get("paperless_url"):
         raise RuntimeError("No Paperless address set. Add it in Settings.")
     url = CONFIG["paperless_url"].rstrip("/") + path
     headers = {"Authorization": f"Token {token()}", "Accept": "application/json"}
-    resp = requests.request(method, url, headers=headers, timeout=120, **kwargs)
+    resp = requests.request(method, url, headers=headers, timeout=timeout, **kwargs)
     if resp.status_code >= 400:
         raise RuntimeError(f"Paperless replied {resp.status_code}: {resp.text[:300]}")
     return resp.json()
 
 
-def list_all(path):
+def list_all(path, timeout=120):
     items, url = [], f"{path}?page_size=500&ordering=name"
     while url:
-        data = paperless("GET", url)
+        data = paperless("GET", url, timeout=timeout)
         items += [{"id": x["id"], "name": x["name"]} for x in data["results"]]
         nxt = data.get("next")
         url = nxt[nxt.index("/api/"):] if nxt else None
@@ -1868,7 +1870,8 @@ def button_settings():
     preset = next((p for p in presets if p["id"] == cfg.get("preset")), None)
     settings, problem = scan_settings({**(preset or {**CONFIG["defaults"], "split": 0}), "into": "new"})
     if settings and preset:
-        settings["meta"] = live_meta(clean_meta(preset.get("meta")))
+        settings["meta"] = clean_meta(preset.get("meta"))
+        settings["check_meta"] = True  # checked against Paperless once scanned (see live_meta)
     return settings, problem
 
 
@@ -1876,7 +1879,7 @@ def live_meta(meta):
     """A preset's ids, less any Paperless no longer has (a deleted tag would fail the upload).
     As saved if Paperless can't be asked: the upload then says what's wrong."""
     try:
-        have = {kind: {x["id"] for x in list_all(f"/api/{kind}/")}
+        have = {kind: {x["id"] for x in list_all(f"/api/{kind}/", timeout=10)}
                 for kind in ("correspondents", "document_types", "tags")}
     except Exception:
         return meta

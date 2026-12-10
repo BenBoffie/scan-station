@@ -21,6 +21,7 @@ const STATUS = {
 };
 const EDITABLE = new Set(["draft", "failed"]);
 let scannerReady = false;  // scanning is offered only once a scanner has been found
+let scannerChecked = false;  // the first look for a scanner has finished (it takes a few seconds)
 let photoBusy = "";        // the message while a photo is being sent and processed
 let photoInto = "new";
 let lastError = "";        // the last action's error, shown until the next action
@@ -143,16 +144,21 @@ function render() {
   const canAdd = doc && EDITABLE.has(doc.status) && doc.pages.length > 0;
   const split = Number($("split").value || 0);
   $("scan-new").disabled = scan.running || !scannerReady;
-  $("scan-new").title = scannerReady ? "" : "No scanner found yet";
+  $("scan-new").title = scannerReady ? "" : "Looking for the scanner";
   $("scan-new").textContent = scan.running ? "Scanning…" : split === 0 ? "Scan new document" : "Scan new documents";
-  $("scan-more").hidden = $("photo-more").hidden = !canAdd;
-  // No scanner (a phone with the container, say): the main button takes a photo instead.
-  if (!scannerReady && !scan.running) {
+  // Once the look for a scanner has found none (a phone with the container, say), the main
+  // button takes a photo instead, and the menu offers only photos.
+  const photoMain = scannerChecked && !scannerReady && !scan.running;
+  if (photoMain) {
     $("scan-new").disabled = !!photoBusy;
     $("scan-new").textContent = "Photo as a new document";
     $("scan-new").title = "No scanner found: take a photo of a page, or pick a picture";
   }
-  $("photo-new").hidden = !scannerReady;
+  $("photo-new").hidden = photoMain;
+  $("scan-more").hidden = !canAdd || photoMain;
+  $("photo-more").hidden = !canAdd;
+  $("scan-menu").hidden = [...$("scan-menu").querySelectorAll(".menu-list button")].every((b) => b.hidden);
+  if ($("scan-menu").hidden) $("scan-menu").open = false;
   $("scan-more").disabled = scan.running || !scannerReady;
   if (canAdd) $("scan-more").textContent = `Scan more into document ${doc.number}`;
   // Photos need no scanner, so they stay on when there isn't one.
@@ -534,7 +540,7 @@ function poll() {
 }
 
 $("scan-new").addEventListener("click", () => {
-  if (!scannerReady) { photoInto = "new"; $("photo-input").click(); return; }
+  if (scannerChecked && !scannerReady) { photoInto = "new"; $("photo-input").click(); return; }
   act(() => post("/api/scan", { ...scanSettings(), into: "new" }));
 });
 $("scan-more").addEventListener("click", () => act(() => post("/api/scan", { ...scanSettings(), into: "current" })));
@@ -1060,6 +1066,7 @@ async function checkScanner() {
   $("scanner").className = scanner.found ? "pill ready" : "pill error";
   $("scanner").title = scanner.found ? "Ready" : "";
   scannerReady = !!scanner.found;
+  scannerChecked = true;
   render();
   // Keep looking while there is none, so plugging one in enables scanning.
   clearTimeout(checkScanner.again);
