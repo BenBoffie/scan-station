@@ -265,3 +265,5 @@ details.info p { margin-top: .3rem; }
 
 /* A setting the compose file locks: looks unavailable, not broken. */
 .sheet input[readonly] { background: var(--soft); color: var(--muted); cursor: not-allowed; }
+.s-version { margin-top: auto; padding: .45rem .7rem; }
+@media (max-width: 640px) { .s-version { display: none; } }

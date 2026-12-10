@@ -13,6 +13,7 @@ mkdir -p build
   --add-data "$(pwd)/config.json:." \
   --add-data "$(pwd)/build/THIRD_PARTY_LICENSES.txt:." \
   --add-data "$(pwd)/LICENSE:." \
+  --add-data "$(pwd)/VERSION:." \
   --distpath dist --workpath build --specpath build \
   desktop.py
 # Version from the VERSION file, so About Scan Station shows it; then sign again after the change.

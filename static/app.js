@@ -913,6 +913,7 @@ function fillSettings(s) {
     if (f.type === "range") showRange(f);
   }
   $("s-token").value = "";
+  $("s-version").textContent = s.version ? `Version ${s.version}` : "";
   // What the compose file sets can't be changed here; say so plainly, not just in a tooltip.
   $("s-paperless_url").readOnly = !!s.paperless_url_from_env;
   $("s-url-note").hidden = !s.paperless_url_from_env;

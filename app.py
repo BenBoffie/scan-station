@@ -35,6 +35,7 @@ import scanners
 
 # Inside the packaged app, bundled files are unpacked to sys._MEIPASS.
 HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+VERSION = (HERE / "VERSION").read_text().strip() if (HERE / "VERSION").exists() else ""
 if sys.platform == "darwin":
     _DEFAULT_DATA = Path.home() / "Library/Application Support/scan-station"
 else:  # the usual place for app data on Linux
@@ -2578,7 +2579,7 @@ def get_settings():
                     "paperless_url_from_env": bool(os.environ.get("SCANSTATION_PAPERLESS_URL")),
                     "link_url_from_env": bool(os.environ.get("SCANSTATION_PAPERLESS_LINK_URL")),
                     "copy_dir_from_env": os.environ.get("SCANSTATION_COPY_DIR", ""),
-                    "server": SERVER, "login": LOGIN})
+                    "server": SERVER, "login": LOGIN, "version": VERSION})
 
 
 @app.post("/api/settings")
