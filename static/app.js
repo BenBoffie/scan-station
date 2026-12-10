@@ -261,6 +261,7 @@ function renderDetails(doc) {
     ? (doc.pages.length ? `${plural(n, "page")} will be uploaded${left ? `, ${left} left out` : ""}.` : "No pages yet.")
     : "";
   $("send").disabled = n === 0 || (state.scan.running && doc.id === state.scan.target);
+  $("download").disabled = $("send").disabled;
   $("discard").hidden = false;
 
   if (shownDocId !== doc.id) {  // only overwrite the form when switching documents
@@ -531,6 +532,7 @@ $("new-doc").addEventListener("click", () => act(() => post("/api/docs")));
 $("send-all").addEventListener("click", () => act(() => post("/api/send-all")));
 $("clear-finished").addEventListener("click", () => act(() => post("/api/docs/clear-finished")));
 $("send").addEventListener("click", () => act(() => post(`/api/docs/${state.current}/send`)));
+$("download").addEventListener("click", () => { location.href = `/api/docs/${state.current}/pdf`; });
 $("discard").addEventListener("click", async () => {
   const doc = currentDoc();
   if (!doc) return;
@@ -765,7 +767,7 @@ document.addEventListener("keydown", async (e) => {
 // ------------------------------------------------------------ settings
 
 const SETTING_IDS = ["paperless_url", "scanner", "rotate_degrees", "deskew", "double_feed_detection", "colour.correction",
-  "colour.saturation", "colour.brightness", "grey_when_colourless", "show_through.remove", "blank_page.max_dark_percent", "jpeg_quality"];
+  "colour.saturation", "colour.brightness", "grey_when_colourless", "show_through.remove", "blank_page.max_dark_percent", "jpeg_quality", "copy_folder"];
 const sField = (key) => document.getElementById(`s-${key}`);
 const PERCENT = "blank_page.max_dark_percent";
 
@@ -787,6 +789,13 @@ function fillSettings(s) {
   $("s-token").value = "";
   $("s-store").textContent = s.token_store;
   $("s-paperless_url").readOnly = !!s.paperless_url_from_env;
+  // In the container the copy folder comes only from SCANSTATION_COPY_DIR.
+  $("s-copy_folder").readOnly = s.server;
+  if (s.server) $("s-copy_folder").value = s.copy_dir_from_env;
+  $("s-copy_folder").placeholder = s.server ? "Not set (SCANSTATION_COPY_DIR)" : "Blank: no copy";
+  $("s-copy-hint").textContent = s.server
+    ? "In the container this is set with SCANSTATION_COPY_DIR, a folder you mount."
+    : "A full path, like /Users/you/Documents/Scans. Uploads stop with an error if it can't be written.";
   $("s-paperless_url").title = s.paperless_url_from_env ? "Set by SCANSTATION_PAPERLESS_URL" : "";
   $("s-token-state").textContent = s.token_problem ? s.token_problem
     : s.token_from_env ? "Using the token from SCANSTATION_TOKEN."
@@ -812,7 +821,7 @@ async function saveSettings() {
   for (const key of SETTING_IDS) {
     const f = sField(key);
     values[key] = f.type === "checkbox" ? f.checked
-      : (f.type === "url" || key === "scanner") ? f.value : Number(f.value);
+      : (f.type === "url" || f.type === "text" || key === "scanner") ? f.value : Number(f.value);
   }
   let s = await post("/api/settings", { values });
   if ($("s-token").value.trim()) s = await post("/api/settings/token", { token: $("s-token").value.trim() });

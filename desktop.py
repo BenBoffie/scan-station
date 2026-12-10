@@ -23,6 +23,7 @@ def main():
     data.mkdir(parents=True, exist_ok=True)
 
     import webview
+    webview.settings["ALLOW_DOWNLOADS"] = True  # Download PDF opens a Save dialog
 
     # Only one copy at a time: two would edit the same drafts and queue.
     lock = open(data / ".app.lock", "w")

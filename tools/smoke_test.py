@@ -329,6 +329,26 @@ def main():
         check(darkest >= 245, f"show-through faded to white (darkest left {darkest}, was 215)")
     os.environ["FAKE_KINDS"] = "text,oneline,blank,blank,text,holes"
 
+    # ---- a PDF to download, and a copy of each upload in a folder
+    doc = next(d for d in made[1:] if any(not pg["excluded"] for pg in d["pages"]))
+    r = client.get(f"/api/docs/{doc['id']}/pdf", base_url=base)
+    check(r.status_code == 200 and r.data.startswith(b"%PDF") and "attachment" in r.headers["Content-Disposition"]
+          and ".pdf" in r.headers["Content-Disposition"], f"Download PDF gives the PDF as a file ({r.status_code})")
+    check(post("/api/settings", {"values": {"copy_folder": "relative/folder"}}).status_code == 400,
+          "a copy folder that isn't a full path refused")
+    copies = data / "copies"
+    check(post("/api/settings", {"values": {"copy_folder": str(copies)}}).status_code == 200, "copy folder set")
+    check(post(f"/api/docs/{doc['id']}/send").status_code == 200, "document with a copy sent")
+    for _ in range(120):
+        sent = next(d for d in get("/api/state")["docs"] if d["id"] == doc["id"])
+        if sent["status"] in ("done", "rejected", "failed"):
+            break
+        time.sleep(0.5)
+    saved = list(copies.glob("*.pdf")) if copies.exists() else []
+    check(sent["status"] == "done" and len(saved) == 1 and saved[0].read_bytes() in FakePaperless.uploads[-1],
+          f"a copy of the uploaded PDF saved in the folder ({[f.name for f in saved]})")
+    check(post("/api/settings", {"values": {"copy_folder": ""}}).status_code == 200, "copy folder cleared")
+
     server.shutdown()
     print("PASS")
 

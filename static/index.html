@@ -101,6 +101,7 @@
       <div id="tags" class="tags"></div>
       <div id="meta-error" class="error"></div>
       <button id="send" disabled>Upload this document</button>
+      <button id="download" class="link" disabled title="Save the PDF as it would be uploaded">Download PDF</button>
       <button id="discard" class="link danger">Discard this document</button>
     </div>
     <div id="doc-message" class="result" aria-live="polite"></div>
@@ -185,6 +186,14 @@
       <label>PDF image quality <span class="range"><input id="s-jpeg_quality" type="range" min="40" max="95" step="5"><output></output></span>
         <span class="hint">Higher is sharper and larger.</span></label>
       <p class="hint">Changes apply to the next scan; pages already scanned stay as they are.</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Copies</legend>
+      <label>Also save a copy of each uploaded PDF in this folder
+        <input id="s-copy_folder" type="text" spellcheck="false">
+        <span id="s-copy-hint" class="hint"></span></label>
+      <p class="hint"><strong>Download PDF</strong>, next to Upload, saves one document's PDF any time.</p>
     </fieldset>
 
     <div id="s-error" class="error" aria-live="polite"></div>

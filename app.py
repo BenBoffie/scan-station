@@ -1137,6 +1137,35 @@ def build_pdf(pages):
     return img2pdf.convert(images)
 
 
+def pdf_name(meta):
+    """The PDF's file name, without .pdf. With no title Paperless titles the document from the
+    file name, so make that useful."""
+    title = (meta.get("title") or "").strip()
+    name = title or " ".join(n for n in (name_of("correspondents", meta.get("correspondent")),
+                                         name_of("document_types", meta.get("document_type"))) if n)
+    return re.sub(r"[^\w\- ]+", "", name)[:80].strip() or "Scan"
+
+
+def copy_folder():
+    """Where to keep a copy of every PDF uploaded, if anywhere. In the container (server mode)
+    only SCANSTATION_COPY_DIR can set it, so nobody can make the app write elsewhere."""
+    folder = os.environ.get("SCANSTATION_COPY_DIR") or ("" if SERVER else CONFIG.get("copy_folder") or "")
+    return Path(folder).expanduser() if folder else None
+
+
+def save_copy(pdf, safe):
+    folder = copy_folder()
+    if not folder:
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = f"{time.strftime('%Y-%m-%d %H%M%S')} {safe}"
+    path, n = folder / f"{stem}.pdf", 1
+    while path.exists():
+        n += 1
+        path = folder / f"{stem} {n}.pdf"
+    path.write_bytes(pdf)
+
+
 def upload(doc):
     """Build and upload one document. Called by the upload worker, outside the lock."""
     pages = [p for p in doc["pages"] if not p["excluded"]]
@@ -1144,12 +1173,13 @@ def upload(doc):
     OUTBOX.mkdir(parents=True, exist_ok=True)
     meta = doc["meta"]
     title = (meta.get("title") or "").strip()
-    # With no title Paperless titles the document from the file name, so make that useful.
-    name = title or " ".join(n for n in (name_of("correspondents", meta.get("correspondent")),
-                                         name_of("document_types", meta.get("document_type"))) if n)
-    safe = re.sub(r"[^\w\- ]+", "", name)[:80].strip() or "Scan"
+    safe = pdf_name(meta)
     pdf_path = OUTBOX / f"{time.strftime('%Y-%m-%d %H%M%S')} {safe}.pdf"
     pdf_path.write_bytes(pdf)
+    try:
+        save_copy(pdf, safe)
+    except OSError as exc:
+        raise RuntimeError(f"couldn't save the copy in {copy_folder()} ({exc.strerror})") from exc
 
     data = []
     if title:
@@ -1658,6 +1688,23 @@ def set_meta(doc_id):
         return ok()
 
 
+@app.get("/api/docs/<doc_id>/pdf")
+def download_pdf(doc_id):
+    """The document as a PDF, as it would be uploaded, to save or share."""
+    with lock:
+        doc = find_doc(doc_id)
+        pages = [dict(p) for p in doc["pages"] if not p["excluded"]]
+        name = pdf_name(doc["meta"])
+    if not pages or not all((DRAFT / p["id"]).exists() for p in pages):
+        return jsonify({"error": "This document has no pages to put in a PDF"}), 404
+    try:
+        pdf = build_pdf(pages)
+    except FileNotFoundError:
+        return jsonify({"error": "A page changed while the PDF was being made. Try again."}), 409
+    return send_file(io.BytesIO(pdf), mimetype="application/pdf", as_attachment=True,
+                     download_name=f"{name}.pdf")
+
+
 @app.post("/api/docs/<doc_id>/order")
 def reorder(doc_id):
     ids = request.get_json().get("ids", [])
@@ -1940,6 +1987,7 @@ SETTINGS = {
     "show_through.remove": ("bool", None),
     "blank_page.max_dark_percent": ("number", (0.0, 1.0)),
     "jpeg_quality": ("number", (40, 95)),
+    "copy_folder": ("folder", None),
 }
 
 
@@ -1980,6 +2028,7 @@ def get_settings():
                     "token_from_env": not token_problem() and bool(env_secret("SCANSTATION_TOKEN")),
                     "token_problem": token_problem(),
                     "paperless_url_from_env": bool(os.environ.get("SCANSTATION_PAPERLESS_URL")),
+                    "copy_dir_from_env": os.environ.get("SCANSTATION_COPY_DIR", ""),
                     "server": SERVER, "login": LOGIN})
 
 
@@ -2004,6 +2053,12 @@ def set_settings():
                 return jsonify({"error": "The Paperless address should start with https:// (or http://)"}), 400
         elif kind == "bool":
             value = bool(value)
+        elif kind == "folder":
+            value = str(value or "").strip()
+            if value and SERVER:
+                return jsonify({"error": "In the container, the copy folder is set with SCANSTATION_COPY_DIR"}), 400
+            if value and not Path(value).expanduser().is_absolute():
+                return jsonify({"error": "The copy folder needs a full path, like /Users/you/Documents/Scans"}), 400
         elif kind == "scanner":
             value = str(value or "")  # "" is automatic; otherwise "backend|model" from the list
         elif kind == "choice":

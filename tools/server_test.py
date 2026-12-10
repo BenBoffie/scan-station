@@ -132,6 +132,9 @@ def main():
                       headers={"Origin": url})
         check(r.status_code == 400 and settings["paperless_url_from_env"],
               "the Paperless address set by the container cannot be changed from Settings")
+        r = user.post(url + "/api/settings", json={"values": {"copy_folder": "/etc"}}, headers={"Origin": url})
+        check(r.status_code == 400 and "SCANSTATION_COPY_DIR" in r.json()["error"],
+              "the copy folder can't be set from Settings in the container")
 
         user.post(url + "/logout", headers={"Origin": url})
         check(user.get(url + "/api/state").status_code == 401, "logging out locks the API again")
