@@ -210,7 +210,7 @@ def main():
 
     # ---- photos: a picture of a page instead of a scan, with no scanner at all
     import io
-    from PIL import Image
+    from PIL import Image, ImageFilter
     sys.path.insert(0, str(ROOT / "tools"))
     import fake_photo
 
@@ -307,6 +307,27 @@ def main():
     after = next(d for d in r.get_json()["docs"] if d["id"] == doc["id"])
     check(r.status_code == 200 and after["pages"][-1]["photo"] and len(after["pages"]) == len(doc["pages"]),
           "page replaced with a photo")
+
+    # ---- colour scans with no colour stored as grey; show-through faded
+    def scan_kinds(kinds, mode):
+        os.environ["FAKE_KINDS"] = kinds
+        r = post("/api/scan", {"source": "ADF Front", "mode": mode, "resolution": 300, "paper": "A4",
+                               "split": 0, "into": "new"})
+        check(r.status_code == 200, f"{kinds} scan started")
+        st = wait_scan()
+        return next(d for d in st["docs"] if d["id"] == st["current"])["pages"]
+
+    plain, coloured = scan_kinds("text,invoice", "Color")
+    check(plain["mode"] == "Gray" and coloured["mode"] == "Color",
+          f"colour scan: plain page kept as grey, coloured page as colour ({plain['mode']}, {coloured['mode']})")
+    with Image.open(data / "draft" / plain["id"] / "original.png") as im:
+        check(im.mode == "L", "the plain page is stored as greyscale")
+    bleed, = scan_kinds("bleed", "Gray")
+    with Image.open(data / "draft" / bleed["id"] / "original.png") as im:
+        # The stand-in scanner's dust specks stay (they are darker); a median filter drops them.
+        darkest = im.crop((250, 450, 2000, 3000)).filter(ImageFilter.MedianFilter(5)).getextrema()[0]
+        check(darkest >= 245, f"show-through faded to white (darkest left {darkest}, was 215)")
+    os.environ["FAKE_KINDS"] = "text,oneline,blank,blank,text,holes"
 
     server.shutdown()
     print("PASS")

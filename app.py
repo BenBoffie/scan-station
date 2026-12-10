@@ -26,7 +26,7 @@ from pathlib import Path
 import img2pdf
 import requests
 from flask import Flask, abort, jsonify, redirect, request, send_file, send_from_directory, session
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageMath, ImageOps, ImageStat
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageMath, ImageOps, ImageStat
 
 import sys
 
@@ -367,6 +367,42 @@ def remove_holes(img, resolution):
     return img, len(holes)
 
 
+def lift_show_through(img):
+    """Fade print showing through from the other side of thin paper.
+
+    Tones a little darker than the page's own paper are pushed up to white along a ramp,
+    leaving everything darker than the ramp alone, so text and pictures keep their tone while
+    faint show-through goes. Only for pages that are mostly paper (not photos), and not line
+    art, which the scanner has already made black and white.
+    """
+    cfg = CONFIG.get("show_through", {})
+    if not cfg.get("remove", True) or img.mode not in ("RGB", "L"):
+        return img
+    grey = ImageOps.grayscale(img)
+    grey = grey.reduce(4) if min(grey.size) > 800 else grey
+    hist = grey.histogram()
+    paper = max(range(160, 256), key=lambda v: hist[v])
+    if sum(hist[paper - 6:paper + 7]) < 0.3 * sum(hist):
+        return img                      # no clear paper level: a photo or a dark page
+    white = paper - cfg.get("strength", 30)   # this and lighter become white
+    knee = white - 50                         # below this, nothing changes
+    lut = [v if v <= knee else 255 if v >= white else round(knee + (v - knee) * (255 - knee) / (white - knee))
+           for v in range(256)]
+    return img.point(lut * len(img.getbands()))
+
+
+def has_colour(img):
+    """True if a colour page has any real colour (a stamp, a blue pen, a logo), not just
+    paper tint or the colour fringes a scanner leaves on black text."""
+    # Blurring cancels fringes (red on one side of a letter, cyan on the other) but keeps
+    # most of a pen line's colour. Getting it wrong towards colour only costs file size.
+    small = img.filter(ImageFilter.BoxBlur(4)).reduce(8) if min(img.size) > 1600 else img
+    r, g, b = small.split()
+    chroma = ImageChops.subtract(ImageChops.lighter(ImageChops.lighter(r, g), b),
+                                 ImageChops.darker(ImageChops.darker(r, g), b))
+    return sum(chroma.histogram()[30:]) >= 4
+
+
 def starts_with_background(grey):
     """True if the top rows are the scanner's flat grey background, not paper.
 
@@ -547,6 +583,10 @@ def ingest(png_path, batch, settings, side):
         img.load()
         fixed = correct(img, settings["resolution"])
         fixed, holes = remove_holes(fixed, settings["resolution"])
+        fixed = lift_show_through(fixed)
+        mode = settings["mode"]
+        if mode == "Color" and CONFIG.get("grey_when_colourless", True) and not has_colour(fixed):
+            fixed, mode = fixed.convert("L"), "Gray"  # a third of the size in the PDF, same look
         score = blank_score(fixed)
     fixed.save(folder / "original.png")
     png_path.unlink(missing_ok=True)
@@ -556,7 +596,7 @@ def ingest(png_path, batch, settings, side):
         "id": page_id,
         "batch": batch,
         "side": side,
-        "mode": settings["mode"],
+        "mode": mode,
         "resolution": settings["resolution"],
         "size": size,
         "blank_score": round(score, 3),
@@ -1896,6 +1936,8 @@ SETTINGS = {
     "colour.correction": ("bool", None),
     "colour.saturation": ("number", (0.3, 1.5)),
     "colour.brightness": ("number", (0.7, 1.3)),
+    "grey_when_colourless": ("bool", None),
+    "show_through.remove": ("bool", None),
     "blank_page.max_dark_percent": ("number", (0.0, 1.0)),
     "jpeg_quality": ("number", (40, 95)),
 }

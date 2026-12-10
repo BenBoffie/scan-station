@@ -36,6 +36,11 @@
   "punch_holes": {
     "remove": true
   },
+  "show_through": {
+    "remove": true,
+    "strength": 30
+  },
+  "grey_when_colourless": true,
 
   "jpeg_quality": 85,
 

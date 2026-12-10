@@ -175,6 +175,10 @@
       <label>Colour strength <span class="range"><input id="s-colour.saturation" type="range" min="0.3" max="1.5" step="0.05"><output></output></span>
         <span class="hint">1 is as scanned; lower is softer.</span></label>
       <label>Brightness <span class="range"><input id="s-colour.brightness" type="range" min="0.7" max="1.3" step="0.02"><output></output></span></label>
+      <label class="check"><input id="s-grey_when_colourless" type="checkbox"> Keep colour scans with no colour in them as greyscale
+        <span class="hint">About a third of the size. A coloured stamp, logo, highlighter or pen keeps the page in colour.</span></label>
+      <label class="check"><input id="s-show_through.remove" type="checkbox"> Remove show-through from the other side of thin paper
+        <span class="hint">Fades faint print showing through, and very light pencil a little with it.</span></label>
       <label>Blank page threshold <span class="range"><input id="s-blank_page.max_dark_percent" type="range" min="0" max="0.2" step="0.005"><output></output></span>
         <span class="hint">Pages with less ink than this (% of the page) are left out as blank.
         Raise it if blank backs slip through; lower it if light pages are left out.</span></label>

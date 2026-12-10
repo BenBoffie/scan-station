@@ -765,7 +765,7 @@ document.addEventListener("keydown", async (e) => {
 // ------------------------------------------------------------ settings
 
 const SETTING_IDS = ["paperless_url", "scanner", "rotate_degrees", "deskew", "double_feed_detection", "colour.correction",
-  "colour.saturation", "colour.brightness", "blank_page.max_dark_percent", "jpeg_quality"];
+  "colour.saturation", "colour.brightness", "grey_when_colourless", "show_through.remove", "blank_page.max_dark_percent", "jpeg_quality"];
 const sField = (key) => document.getElementById(`s-${key}`);
 const PERCENT = "blank_page.max_dark_percent";
 
