@@ -79,9 +79,9 @@ function initSettings() {
   fillSelect($("resolution"), o.resolutions, d.resolution, (v) => `${v} dpi`);
   fillSelect($("paper"), o.papers, d.paper);
   fillSelect($("split"), o.splits, d.split ?? 0,
-             (v) => (v === 0 ? "Whole load as one" : v === -1 ? "Split at blank sheets"
-                     : v === -2 ? `Split at barcode sheets (${o.barcode_string})${o.barcodes ? "" : ": needs zbar"}`
-                     : v === 1 ? "One per sheet" : `One per ${v} sheets`));
+             (v) => (v === 0 ? "Whole load as one document" : v === -1 ? "Split into documents at blank sheets"
+                     : v === -2 ? `Split into documents at barcode sheets (${o.barcode_string})${o.barcodes ? "" : ": needs zbar"}`
+                     : v === 1 ? "One document per sheet" : `One document per ${v} sheets`));
   const barcode = [...$("split").options].find((x) => x.value === "-2");
   if (barcode && !o.barcodes) {
     barcode.disabled = true;
@@ -96,7 +96,7 @@ function initSettings() {
   showOptionsSummary();
 }
 
-// The scan options fold into one line, such as "Both sides · Colour · 300 dpi · A4 · Whole load as one".
+// The scan options fold into one line, such as "Both sides · Colour · 300 dpi · A4 · Whole load as one document".
 function showOptionsSummary() {
   const shown = (id) => { const o = $(id).selectedOptions[0]; return o ? o.textContent.replace(/ \(.*\)$/, "") : ""; };
   $("options-summary").textContent = ["source", "mode", "resolution", "paper", "split"].map(shown).filter(Boolean).join(" · ");
@@ -919,7 +919,7 @@ function fillSettings(s) {
   fillScannerChoice(s.values.scanner || "");
   const presetChoice = sField("scanner_button.preset");
   presetChoice.innerHTML = "";
-  presetChoice.append(el("option", { value: "", textContent: "The default settings" }));
+  presetChoice.append(el("option", { value: "", textContent: "The default settings, whole load as one document" }));
   for (const p of state.presets || []) presetChoice.append(el("option", { value: p.id, textContent: `The ${p.name} preset` }));
   for (const key of SETTING_IDS) {
     const f = sField(key), v = s.values[key];

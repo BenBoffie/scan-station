@@ -257,10 +257,10 @@ open document's details.
 4. Add the details on the right if you want to. They save as you type.
 5. Got a pile of separate documents? Press **Change** under the Scan button and pick an option
    under **New documents** before you scan:
-   - **One per sheet** (or every 2, 3 or 4 sheets) when they're all the same length.
-   - **Split at blank sheets** when they're not. Put a blank sheet of paper between each
+   - **One document per sheet** (or per 2, 3 or 4 sheets) when they're all the same length.
+   - **Split into documents at blank sheets** when they're not. Put a blank sheet of paper between each
      document. Any sheet that's blank on both sides starts a new document and gets thrown away.
-   - **Split at barcode sheets** does the same with a separator sheet carrying a `PATCHT`
+   - **Split into documents at barcode sheets** does the same with a separator sheet carrying a `PATCHT`
      barcode, the same separator Paperless uses. Any barcode zbar can read works: QR,
      Code 128 and the rest. This needs zbar, which is in the container; on a Mac it's
      `brew install zbar`, and on Debian or Ubuntu `sudo apt install zbar-tools`.
@@ -275,10 +275,11 @@ Set the scan options and the document details the way you want them, then press 
 new documents with those options and puts that correspondent, document type and tags on each
 of them. Presets are kept on the server, so your phone and computer share them.
 
-In **Settings**, you can also have the scanner's own button start a scan, with a preset or the
-default settings. It's off to start with because Scan Station has to check the scanner every
-second while it's on. I haven't tested this on the DR-C125 yet. If you try it, please let me
-know how it goes.
+In **Settings**, you can also have the scanner's own button start a scan. It doesn't use the
+options on screen (the button works with no page open): it uses the preset you pick, or the
+default settings with the whole load as one document. To have the button split a pile into
+documents, save a preset with that split and pick it. It's off to start with because Scan
+Station has to check the scanner every second while it's on. Tested on the DR-C125.
 
 ### Fixing a page
 
@@ -362,7 +363,7 @@ key at a time, so `{"colour": {"saturation": 0.9}}` changes just that one value.
 | `punch_holes.remove` | Finds punched holes (round, 4 to 9 mm across, at least two in line 5 to 18 mm in from an edge) and paints them in the paper's colour. On by default; set it to `false` to keep them |
 | `show_through` | `remove` fades print showing through from the other side: tones a little darker than the paper go white, and anything darker than that is left alone. `strength` (30) is how far below the paper's own shade it reaches. Off by default, because it can't tell show-through from faded print, so faded receipts and light pencil go with it. Pages that are mostly picture are left alone |
 | `grey_when_colourless` | A colour scan with no real colour in it (no stamp, logo, highlighter or coloured pen) is kept as greyscale |
-| `barcode_split.string` | The separator barcode's text for **Split at barcode sheets**. `PATCHT`, as in Paperless |
+| `barcode_split.string` | The separator barcode's text for **Split into documents at barcode sheets**. `PATCHT`, as in Paperless |
 | `scanner_button` | `enabled` starts a scan when the scanner's button is pressed; `preset` is the id of the preset it uses, or empty for the defaults |
 | `copy_folder` | A folder to keep a copy of each uploaded PDF in. Mac and Linux only; the container uses `SCANSTATION_COPY_DIR` |
 | `jpeg_quality` | How much colour and grey pages are compressed in the PDF. Black and white pages stay lossless |
