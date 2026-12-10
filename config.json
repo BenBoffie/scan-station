@@ -41,6 +41,10 @@
     "strength": 30
   },
   "grey_when_colourless": true,
+  "scanner_button": {
+    "enabled": false,
+    "preset": ""
+  },
   "barcode_split": {
     "string": "PATCHT"
   },

@@ -155,6 +155,7 @@ TASK_TIMEOUT = 15 * 60
 app = Flask(__name__, static_folder=str(HERE / "static"), static_url_path="/static")
 app.config["MAX_CONTENT_LENGTH"] = 40 * 1024 * 1024  # a phone photo, with plenty to spare
 lock = threading.RLock()
+device_lock = threading.Lock()  # one scanimage at the scanner at a time: a scan or a button check
 
 # ---------------------------------------------------------------- queue state
 #
@@ -895,11 +896,11 @@ def unwarp(img, corners):
 
 
 # Several receipts or cards on one flatbed scan (or one photo): find each, and cut it out.
-# The scan is looked at about 25 dpi. Anything that differs from the background (taken from
-# the scan's outer edge) is marked, nearby marks are joined up, and each separate patch big
-# enough to be a receipt becomes an item. On a dark background whole receipts stand out and
-# come out squared up; on a white lid only their print does, so each is cut out as the box
-# around its print with a margin.
+# The scan is looked at about 25 dpi. It needs a dark background (the lid open, a dark sheet
+# over them, or a dark table in a photo): on a white lid the receipts' paper doesn't show, and
+# sections of one ordinary page look just like separate receipts. Anything lighter than the
+# background (taken from the scan's outer edge) is marked, nearby marks are joined up, and
+# each separate patch big enough to be a receipt is squared up and cut out.
 
 ITEM_JOIN_MM = 7        # print closer than this belongs to the same item
 ITEM_MIN_MM = 20        # items smaller than this either way are specks, not receipts
@@ -916,6 +917,8 @@ def find_items(img, resolution):
     ring = [v for y in range(h) for v in (small.getpixel((0, y)), small.getpixel((w - 1, y)))]
     ring += [v for x in range(w) for v in (small.getpixel((x, 0)), small.getpixel((x, h - 1)))]
     background = sorted(ring)[len(ring) // 2]
+    if background >= 160:
+        return []                         # not a dark background: see above
     marked = small.point(lambda v: 255 if abs(v - background) > 18 else 0)
     join = int(ITEM_JOIN_MM * per_mm) | 1
     marked = marked.filter(ImageFilter.MaxFilter(join)).filter(ImageFilter.MinFilter(join))
@@ -948,18 +951,17 @@ def find_items(img, resolution):
     if len(items) < 2:
         return []
     out = []
-    whole = background < 160              # a dark background: whole receipts stand out
-    pad = round((2 if whole else 5) * resolution / 25.4)
+    pad = round(2 * resolution / 25.4)
     for top, left, right, bottom, count, corners in sorted(items, key=lambda it: (round(it[0] / (h / 6)), it[1])):
         quad = [((x + .5) * step, (y + .5) * step) for x, y in corners]
         area = quad_area(quad)
-        if whole and area and count * step * step / area > 0.85 \
+        if area and count * step * step / area > 0.85 \
                 and area / ((right - left) * (bottom - top) * step * step) < 0.97:
             out.append(unwarp(img, quad))     # a turned receipt, standing out whole: square it up
         else:
             item = img.crop((max(0, left * step - pad), max(0, top * step - pad),
                              min(img.width, right * step + pad), min(img.height, bottom * step + pad)))
-            angle = skew_angle(item, reach=12)   # a receipt laid down at an angle
+            angle = skew_angle(item, reach=12)   # torn or curled, so not a clean shape
             if angle:
                 fill = background if item.mode == "L" else (background,) * len(item.getbands())
                 item = item.rotate(angle, resample=Image.BICUBIC, expand=True, fillcolor=fill)
@@ -1162,12 +1164,13 @@ def run_scan(settings):
             scan_status.update(error=problem, message="")
             return
         scan_status.update(message=f"Scanning on {detail}")
-        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        while proc.poll() is None:
-            # scanimage writes each page as .part and renames it when the page is complete.
-            scan_status["pages"] = len(list(tmp.glob("p*.png")))
-            time.sleep(0.5)
-        stderr = proc.stderr.read()
+        with device_lock:
+            proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            while proc.poll() is None:
+                # scanimage writes each page as .part and renames it when the page is complete.
+                scan_status["pages"] = len(list(tmp.glob("p*.png")))
+                time.sleep(0.5)
+            stderr = proc.stderr.read()
         good = []
         for f in sorted(tmp.glob("p*.png")):
             try:
@@ -1776,14 +1779,22 @@ def start_scan():
         settings["meta"] = clean_meta(body["meta"])
     if settings["split"] == -2 and not ZBARIMG:
         return jsonify({"error": "Splitting at barcode sheets needs zbar (zbarimg), which isn't installed"}), 400
+    problem = begin_scan(settings)
+    if problem:
+        return jsonify({"error": problem}), 409
+    return jsonify(public_state())
+
+
+def begin_scan(settings):
+    """Start a scan in the background. Returns a problem, or "" once it has started."""
     if scan_status["running"]:
-        return jsonify({"error": "Already scanning"}), 409
+        return "Already scanning"
     device, detail, _ = find_device()  # before making a document, so a failed scan leaves none
     if not device:
-        return jsonify({"error": detail}), 409
+        return detail
     with lock:
         if scan_status["running"]:
-            return jsonify({"error": "Already scanning"}), 409
+            return "Already scanning"
         DATA.mkdir(parents=True, exist_ok=True)
         if settings["into"] == "current":
             doc = current_doc()  # make sure there is a draft to scan into
@@ -1796,7 +1807,64 @@ def start_scan():
         save_state()
         scan_status.update(running=True, pages=0, message="Starting", error="", target=doc["id"])
     threading.Thread(target=run_scan, args=(settings,), daemon=True).start()
-    return jsonify(public_state())
+    return ""
+
+
+# The scanner's own button. Every second or so, while nothing is scanning, `scanimage -A` reads
+# the button sensor; a press starts a scan with the chosen preset (or the default settings) as
+# new documents. Off unless switched on in Settings, because each check opens the scanner.
+
+BUTTON_EVERY = 1.0
+
+
+def button_settings():
+    cfg = CONFIG.get("scanner_button", {})
+    preset = next((p for p in presets if p["id"] == cfg.get("preset")), None)
+    settings, problem = scan_settings({**(preset or {**CONFIG["defaults"], "split": 0}), "into": "new"})
+    if settings and preset:
+        settings["meta"] = clean_meta(preset.get("meta"))
+    return settings, problem
+
+
+def watch_button():
+    device, found_at, was_down = None, 0.0, False
+    while True:
+        time.sleep(BUTTON_EVERY)
+        if not CONFIG.get("scanner_button", {}).get("enabled"):
+            was_down = False
+            continue
+        if scan_status["running"]:
+            continue            # a button still held when the scan ends doesn't start another
+        try:
+            if not device or time.time() - found_at > 60:
+                device, _, _ = find_device()
+                found_at = time.time()
+                if not device:
+                    continue
+            with device_lock:
+                out = subprocess.run([SCANIMAGE, "-d", device, "-A"], capture_output=True,
+                                     text=True, timeout=15).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            device = None
+            continue
+        down = scanners.pressed(out)
+        if down and not was_down:
+            settings, problem = button_settings()
+            if not problem and settings["split"] == -2 and not ZBARIMG:
+                problem = "the preset splits at barcode sheets, which needs zbar"
+            problem = problem or begin_scan(settings)
+            if problem:
+                scan_status.update(error=f"Scanner button: {problem}", message="")
+        was_down = down
+
+
+_button_thread = []
+
+
+def start_button_watch():
+    if not _button_thread:
+        _button_thread.append(threading.Thread(target=watch_button, daemon=True))
+        _button_thread[0].start()
 
 
 @app.post("/api/pages/<page_id>/items")
@@ -1813,9 +1881,9 @@ def separate_items(page_id):
         img.load()
     items = find_items(img, page.get("resolution") or 300)
     if len(items) < 2:
-        return jsonify({"error": "Couldn't find separate items on this page. Leave a gap of at least "
-                        "1 cm between them, and with a white lid, scan with the lid open or a dark "
-                        "sheet over them."}), 400
+        return jsonify({"error": "Couldn't find separate items on this page. Scan them with the lid "
+                        "open or a dark sheet over them (or photograph them on a dark table), with "
+                        "at least 1 cm between them."}), 400
     made = []
     for item in items:
         new_id = uuid.uuid4().hex
@@ -2330,6 +2398,8 @@ SETTINGS = {
     "blank_page.max_dark_percent": ("number", (0.0, 1.0)),
     "jpeg_quality": ("number", (40, 95)),
     "copy_folder": ("folder", None),
+    "scanner_button.enabled": ("bool", None),
+    "scanner_button.preset": ("preset", None),
 }
 
 
@@ -2395,6 +2465,10 @@ def set_settings():
                 return jsonify({"error": "The Paperless address should start with https:// (or http://)"}), 400
         elif kind == "bool":
             value = bool(value)
+        elif kind == "preset":
+            value = str(value or "")
+            if value and not any(p["id"] == value for p in presets):
+                return jsonify({"error": "That preset no longer exists"}), 400
         elif kind == "folder":
             value = str(value or "").strip()
             if value and SERVER:
@@ -2503,6 +2577,7 @@ if __name__ == "__main__":
     recheck_stalled()
     if any(d["status"] == "processing" for d in state["docs"]):
         start_worker()
+    start_button_watch()
     host = os.environ.get("SCANSTATION_HOST", "127.0.0.1") if SERVER else "127.0.0.1"
     if SERVER:
         print(f"Scan Station listening on {host}:{CONFIG['port']}"

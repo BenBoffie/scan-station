@@ -167,6 +167,10 @@
         <option value="0">Don't turn</option><option value="90">90° clockwise</option>
         <option value="180">Upside down (180°)</option><option value="270">90° anticlockwise</option></select>
         <span class="hint">Some scanners deliver pages upside down (the DR-C125 does: 180° fixes it).</span></label>
+      <label class="check"><input id="s-scanner_button.enabled" type="checkbox"> Start a scan when the scanner's own button is pressed
+        <span class="hint">Scans as new documents. Untested: please report how it goes. While on, Scan Station checks the
+        scanner every second, so another app can't use it at the same time.</span></label>
+      <label>The button scans with <select id="s-scanner_button.preset"></select></label>
       <label class="check"><input id="s-deskew" type="checkbox"> Straighten crooked pages</label>
       <label class="check"><input id="s-double_feed_detection" type="checkbox"> Stop when two sheets feed together</label>
     </fieldset>

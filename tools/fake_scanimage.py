@@ -39,6 +39,9 @@ if key is None or key not in chosen:
 sample = (HERE / "sane_samples" / f"{key}.txt").read_text()
 
 if "-A" in args:
+    # FAKE_BUTTON names a file: while it exists, the scan button reads as pressed.
+    if os.environ.get("FAKE_BUTTON") and os.path.exists(os.environ["FAKE_BUTTON"]):
+        sample = sample.replace("--start[=(yes|no)] [no]", "--start[=(yes|no)] [yes]")
     print(sample)
     sys.exit()
 

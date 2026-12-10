@@ -44,6 +44,7 @@ def main():
 
     server = make_server("127.0.0.1", port, app.app, threaded=True)
     app.recheck_stalled()
+    app.start_button_watch()
     if any(d["status"] == "processing" for d in app.state["docs"]):
         app.start_worker()
     threading.Thread(target=server.serve_forever, daemon=True).start()

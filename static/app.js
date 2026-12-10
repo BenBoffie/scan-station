@@ -763,6 +763,7 @@ $("v-rescan").addEventListener("click", () => {
 });
 $("v-items").addEventListener("click", async () => {
   const page = currentDoc().pages[viewerIndex];
+  if (!confirm("Make each receipt or card on this page a document of its own? The page itself is replaced by them.")) return;
   $("v-cap").textContent = "Looking for separate items…";
   await act(() => post(`/api/pages/${page.id}/items`));
   if (lastError) { $("v-cap").textContent = lastError; return; }
@@ -809,7 +810,8 @@ document.addEventListener("keydown", async (e) => {
 // ------------------------------------------------------------ settings
 
 const SETTING_IDS = ["paperless_url", "scanner", "rotate_degrees", "deskew", "double_feed_detection", "colour.correction",
-  "colour.saturation", "colour.brightness", "grey_when_colourless", "show_through.remove", "blank_page.max_dark_percent", "jpeg_quality", "copy_folder"];
+  "colour.saturation", "colour.brightness", "grey_when_colourless", "show_through.remove", "blank_page.max_dark_percent", "jpeg_quality", "copy_folder",
+  "scanner_button.enabled", "scanner_button.preset"];
 const sField = (key) => document.getElementById(`s-${key}`);
 const PERCENT = "blank_page.max_dark_percent";
 
@@ -822,6 +824,10 @@ function showRange(input) {
 
 function fillSettings(s) {
   fillScannerChoice(s.values.scanner || "");
+  const presetChoice = sField("scanner_button.preset");
+  presetChoice.innerHTML = "";
+  presetChoice.append(el("option", { value: "", textContent: "The default settings" }));
+  for (const p of state.presets || []) presetChoice.append(el("option", { value: p.id, textContent: `The ${p.name} preset` }));
   for (const key of SETTING_IDS) {
     const f = sField(key), v = s.values[key];
     if (key === "scanner") continue;
@@ -863,7 +869,8 @@ async function saveSettings() {
   for (const key of SETTING_IDS) {
     const f = sField(key);
     values[key] = f.type === "checkbox" ? f.checked
-      : (f.type === "url" || f.type === "text" || key === "scanner") ? f.value : Number(f.value);
+      : (f.type === "url" || f.type === "text" || key === "scanner" || key === "scanner_button.preset") ? f.value
+      : Number(f.value);
   }
   let s = await post("/api/settings", { values });
   if ($("s-token").value.trim()) s = await post("/api/settings/token", { token: $("s-token").value.trim() });

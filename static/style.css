@@ -141,6 +141,8 @@ button.link { border: none; background: none; padding: 0; text-decoration: under
 .chip.bad { border-color: var(--bad); color: var(--bad); }
 .chip.busy { border-color: var(--warn); color: var(--warn); }
 .check { flex-direction: row; align-items: center; gap: .4rem; font-size: .85rem; color: var(--ink); }
+.check { display: grid; grid-template-columns: auto 1fr; column-gap: .4rem; row-gap: .15rem; align-items: center; }
+.check .hint { grid-column: 2; }
 .doc-row { display: flex; align-items: stretch; gap: .35rem; }
 .doc-row input { margin: 0 .1rem; }
 .doc-row .doc { flex: 1; min-width: 0; }

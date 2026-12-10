@@ -67,6 +67,7 @@ def main():
     (data / "config.json").write_text(json.dumps({"paperless_url": f"http://127.0.0.1:{port}"}))
     env = dict(os.environ, SCANSTATION_DATA=str(data), SCANSTATION_TOKEN=TOKEN,
                SCANSTATION_SCANIMAGE=str(ROOT / "tools" / "fake_scanimage.py"),
+               SCANSTATION_ZBARIMG=str(ROOT / "tools" / "fake_zbarimg.py"),
                SCANSTATION_PORT=os.environ.get("SCANSTATION_PORT", "8767"),
                FAKE_KINDS=os.environ.get("FAKE_KINDS", "invoice,blank,water,blank,policy,blank"),
                PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"])

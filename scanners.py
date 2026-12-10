@@ -89,6 +89,20 @@ def parse_options(text):
     return options
 
 
+# Read-only sensor options that some drivers give for a scanner's scan button. The DR-C125's
+# (canon_dr) is "start": "Big green or small 1 button".
+BUTTONS = ("start", "scan", "button-1", "button")
+
+
+def pressed(text):
+    """True if `scanimage -A` output shows a scan button held down."""
+    return any(re.search(rf"^\s+--{name}\[=\(yes\|no\)\] \[yes\]", text, re.M) for name in BUTTONS)
+
+
+def has_button(text):
+    return any(re.search(rf"^\s+--{name}\[=\(yes\|no\)\] \[(yes|no)\]", text, re.M) for name in BUTTONS)
+
+
 _cache = {}
 
 

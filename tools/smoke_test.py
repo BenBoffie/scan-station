@@ -397,6 +397,38 @@ def main():
     r = post(f"/api/pages/{one['id']}/items")
     check(r.status_code == 400 and "separate items" in r.get_json()["error"], "a page with one item says so")
 
+    # ---- the scanner's own button starts a scan with the chosen preset
+    os.environ["FAKE_KINDS"] = "text,blank"
+    r = post("/api/presets", {"name": "Button", "source": "ADF Front", "mode": "Gray", "resolution": 150,
+                              "paper": "A4", "split": 0, "meta": {"correspondent": 3, "tags": [3]}})
+    button = next(p for p in r.get_json()["presets"] if p["name"] == "Button")
+    check(post("/api/settings", {"values": {"scanner_button.preset": "nope"}}).status_code == 400,
+          "a button preset that doesn't exist refused")
+    check(post("/api/settings", {"values": {"scanner_button.enabled": True,
+                                            "scanner_button.preset": button["id"]}}).status_code == 200,
+          "scanner button switched on, with the Button preset")
+    press = data / "button-pressed"
+    os.environ["FAKE_BUTTON"] = str(press)
+    app.BUTTON_EVERY = 0.2
+    app.start_button_watch()
+    before = {d["id"] for d in get("/api/state")["docs"]}
+    time.sleep(1)
+    check(not get("/api/state")["scan"]["running"], "nothing happens until the button is pressed")
+    press.touch()
+    for _ in range(50):
+        if get("/api/state")["scan"]["running"]:
+            break
+        time.sleep(0.2)
+    press.unlink()
+    st = wait_scan()
+    made = [d for d in st["docs"] if d["id"] not in before]
+    check(len(made) == 1 and made[0]["meta"]["correspondent"] == 3 and made[0]["pages"][0]["resolution"] == 150,
+          f"the button scanned a new document with the preset: {st['scan']['message']}")
+    time.sleep(1)
+    check(len(get("/api/state")["docs"]) == len(st["docs"]), "one press, one scan")
+    check(post("/api/settings", {"values": {"scanner_button.enabled": False}}).status_code == 200,
+          "scanner button switched off")
+
     server.shutdown()
     print("PASS")
 
