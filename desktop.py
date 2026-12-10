@@ -49,9 +49,17 @@ def main():
         app.start_worker()
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
+    class Api:
+        """What the page can ask of the Mac app (window.pywebview.api)."""
+
+        def choose_folder(self, current=""):
+            """A Finder window to pick the folder for copies: the path, or "" if cancelled."""
+            chosen = window.create_file_dialog(webview.FileDialog.FOLDER, directory=current or "")
+            return chosen[0] if chosen else ""
+
     window = webview.create_window(
         "Scan Station", f"http://127.0.0.1:{port}/", width=1400, height=900,
-        min_size=(900, 600), text_select=True)
+        min_size=(900, 600), text_select=True, js_api=Api())
 
     def closing():
         with app.lock:

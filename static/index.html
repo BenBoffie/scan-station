@@ -43,15 +43,15 @@
       <div class="scan-main">
         <div class="split-button">
           <button id="scan-new" class="primary big">Scan new document</button>
-          <details class="menu" id="scan-menu" hidden>
+          <details class="menu" id="scan-menu">
             <summary class="primary big" aria-label="More ways to scan">▾</summary>
             <div class="menu-list">
+              <button id="photo-new" title="Take a photo of a page, or pick a picture">Photo as a new document</button>
               <button id="scan-more">Scan more into this document</button>
               <button id="photo-more">Add a photo to this document</button>
             </div>
           </details>
         </div>
-        <button id="photo-new" class="big" title="Take a photo of a page, or pick a picture">Photo</button>
         <input id="photo-input" type="file" accept="image/*" multiple hidden>
       </div>
       <div class="presets" id="presets-row">
@@ -76,7 +76,7 @@
 
     <div id="empty" class="empty">
       <p>Load the feeder and press <strong>Scan</strong>. Pages come out the right way up.</p>
-      <p class="muted">No scanner? <strong>Photo</strong> takes a picture of a page: lay it on something
+      <p class="muted">No scanner? The arrow beside Scan has <strong>Photo as a new document</strong>: lay the page on something
       darker than the paper. For a pile of documents, choose how to split them under
       <strong>Change</strong>.</p>
     </div>
@@ -212,10 +212,10 @@
             <p class="hint">Only the Canon DR-C125 has been tested. Other scanners SANE supports should
             scan, but might need the settings below changed. Please
             <a href="https://github.com/BenBoffie/scan-station/issues" target="_blank" rel="noopener">report how yours goes</a>.</p></details>
-          <label>Turn pages on arrival <select id="s-rotate_degrees">
+          <label>Rotate pages on arrival <select id="s-rotate_degrees">
             <option value="0">Don't turn</option><option value="90">90° clockwise</option>
             <option value="180">Upside down (180°)</option><option value="270">90° anticlockwise</option></select>
-            <span class="hint">The DR-C125 needs Upside down.</span></label>
+            <span class="hint">For scanners that deliver pages sideways or upside down.</span></label>
           <label class="check"><input id="s-scanner_button.enabled" type="checkbox"> Scan when the scanner's own button is pressed
             <span class="hint">While on, Scan Station checks the scanner every second, so other apps can't use it.</span></label>
           <label>The button scans with <select id="s-scanner_button.preset"></select></label>
@@ -225,8 +225,10 @@
 
         <fieldset id="s-sec-cleanup" hidden>
           <legend>Clean-up</legend>
-          <label class="check"><input id="s-colour.correction" type="checkbox"> Colour correction from the scanner's profile
-            <span class="hint">DR-C125 only, so far.</span></label>
+          <label class="check"><input id="s-colour.correction" type="checkbox"> Fix this scanner's colour cast
+            <span class="hint">Evens out the colour of each page after it's scanned (greys that come out pinkish, for
+            example), using a correction measured for this scanner model. It doesn't change any settings on the
+            scanner. Only the DR-C125 has a correction so far; for other scanners this does nothing.</span></label>
           <label>Colour strength <span class="range"><input id="s-colour.saturation" type="range" min="0.3" max="1.5" step="0.05"><output></output></span>
             <span class="hint">1 is as scanned; lower is softer.</span></label>
           <label>Brightness <span class="range"><input id="s-colour.brightness" type="range" min="0.7" max="1.3" step="0.02"><output></output></span></label>
@@ -244,7 +246,9 @@
           <label>PDF image quality <span class="range"><input id="s-jpeg_quality" type="range" min="40" max="95" step="5"><output></output></span>
             <span class="hint">Higher is sharper and larger. Black and white pages are always lossless.</span></label>
           <label>Keep a copy of each uploaded PDF in
-            <input id="s-copy_folder" type="text" spellcheck="false">
+            <span class="row"><input id="s-copy_folder" type="text" spellcheck="false" style="flex:1">
+              <button type="button" id="s-copy-choose" hidden>Choose…</button>
+              <button type="button" id="s-copy-clear" class="link" hidden>Don't keep copies</button></span>
             <span id="s-copy-hint" class="hint"></span></label>
           <p class="hint"><strong>Download PDF</strong>, in a document's ⋯ menu, saves one PDF any time.</p>
         </fieldset>

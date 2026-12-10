@@ -289,12 +289,13 @@ number has changed can, which is why it only asks. Paperless's own duplicate che
 catches an identical file, which a rescan never is.
 
 **Download PDF**, in the ⋯ menu beside the document's name, saves its PDF on its own. To keep a copy of
-every PDF you upload, set a folder in **Settings** (in the container, mount a folder and set
+every PDF you upload, set a folder in **Settings**: in the Mac app, **Choose…** opens a Finder window (in the container, mount a folder and set
 `SCANSTATION_COPY_DIR`).
 
 ### Photos instead of the scanner
 
-For a single page, it's often quicker to take a photo. Press **Photo** and
+For a single page, it's often quicker to take a photo. Choose **Photo as a new document** from the arrow beside the Scan button (with no
+scanner connected, the Scan button itself does this) and
 your phone offers to take a photo or pick one from your photo library (on a computer, you
 pick a picture file). On a phone you can choose several at once from the library, and they
 go into one document. **Add a photo to
@@ -360,7 +361,7 @@ sides or front only from a feeder, or one page at a time from a flatbed.
 Anything other than the DR-C125 is untested, and the app tells you so. Things you might run
 into:
 
-- **Pages coming out upside down or sideways:** change **Turn pages on arrival** in Settings.
+- **Pages coming out upside down or sideways:** change **Rotate pages on arrival** in Settings.
 - **Colours look off:** colour strength and brightness are in Settings. The per-channel curves
   (`colour.gamma` and `colour.gain`) can be set by hand in the settings file.
 - **A grey strip past the paper, or a long blank bit at the end:** background trimming only

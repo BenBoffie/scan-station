@@ -145,8 +145,14 @@ function render() {
   $("scan-new").disabled = scan.running || !scannerReady;
   $("scan-new").title = scannerReady ? "" : "No scanner found yet";
   $("scan-new").textContent = scan.running ? "Scanning…" : split === 0 ? "Scan new document" : "Scan new documents";
-  $("scan-menu").hidden = !canAdd;
-  if (!canAdd) $("scan-menu").open = false;
+  $("scan-more").hidden = $("photo-more").hidden = !canAdd;
+  // No scanner (a phone with the container, say): the main button takes a photo instead.
+  if (!scannerReady && !scan.running) {
+    $("scan-new").disabled = !!photoBusy;
+    $("scan-new").textContent = "Photo as a new document";
+    $("scan-new").title = "No scanner found: take a photo of a page, or pick a picture";
+  }
+  $("photo-new").hidden = !scannerReady;
   $("scan-more").disabled = scan.running || !scannerReady;
   if (canAdd) $("scan-more").textContent = `Scan more into document ${doc.number}`;
   // Photos need no scanner, so they stay on when there isn't one.
@@ -527,7 +533,10 @@ function poll() {
   }, 1000);
 }
 
-$("scan-new").addEventListener("click", () => act(() => post("/api/scan", { ...scanSettings(), into: "new" })));
+$("scan-new").addEventListener("click", () => {
+  if (!scannerReady) { photoInto = "new"; $("photo-input").click(); return; }
+  act(() => post("/api/scan", { ...scanSettings(), into: "new" }));
+});
 $("scan-more").addEventListener("click", () => act(() => post("/api/scan", { ...scanSettings(), into: "current" })));
 $("split").addEventListener("change", () => render());
 
@@ -904,6 +913,7 @@ function fillSettings(s) {
   $("s-copy_folder").readOnly = s.server;
   if (s.server) $("s-copy_folder").value = s.copy_dir_from_env;
   $("s-copy_folder").placeholder = s.server ? "Not set (SCANSTATION_COPY_DIR)" : "Blank: no copy";
+  showFolderPicker(s.server);
   $("s-copy-hint").textContent = s.server
     ? "In the container this is set with SCANSTATION_COPY_DIR, a folder you mount."
     : "A full path, like /Users/you/Documents/Scans. Uploads stop with an error if it can't be written.";
@@ -926,6 +936,25 @@ async function openSettings(welcome = false) {
 }
 
 const closeSettings = () => { $("settings").hidden = true; };
+
+// In the Mac app the copy folder is picked in a Finder window; elsewhere it's typed.
+const folderPicker = () => window.pywebview && window.pywebview.api && window.pywebview.api.choose_folder;
+function showFolderPicker(server = false) {
+  const picker = !server && !!folderPicker();
+  $("s-copy-choose").hidden = !picker;
+  $("s-copy-clear").hidden = !picker || !$("s-copy_folder").value;
+  if (picker) {
+    $("s-copy_folder").readOnly = true;
+    $("s-copy_folder").placeholder = "No folder chosen: no copies";
+  }
+}
+window.addEventListener("pywebviewready", () => showFolderPicker());
+$("s-copy-choose").addEventListener("click", async () => {
+  const folder = await window.pywebview.api.choose_folder($("s-copy_folder").value);
+  if (folder) $("s-copy_folder").value = folder;
+  showFolderPicker();
+});
+$("s-copy-clear").addEventListener("click", () => { $("s-copy_folder").value = ""; showFolderPicker(); });
 
 // One section of Settings at a time.
 function showSection(id) {
