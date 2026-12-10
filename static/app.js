@@ -771,6 +771,7 @@ $("crop-box").addEventListener("pointerdown", (e) => {
 $("v-crop").addEventListener("click", startCrop);
 $("v-rescan").addEventListener("click", () => {
   const page = currentDoc().pages[viewerIndex];
+  closeViewer();  // back to the pages, so the scan's progress shows and the new page appears
   act(() => post(`/api/pages/${page.id}/rescan`, scanSettings()));
 });
 $("v-items").addEventListener("click", async () => {
