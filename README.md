@@ -282,9 +282,10 @@ open document's details.
 
 ### Presets and the scanner's button
 
-Set the scan options and the document details the way you want them, then press **+ Save as preset** under the Scan button. The preset gets a button of its own that scans
-new documents with those options and puts that correspondent, document type and tags on each
-of them. Presets are kept on the server, so your phone and computer share them.
+Set the scan options and the document details the way you want them, then press **+ Save as preset** under the Scan button. Click a preset to choose it:
+it sets the scan options, and **Scan new document** then puts its correspondent, document type
+and tags on each new document. Changing an option by hand unchooses it. **Default** (the
+built-in options, whole load as one document) is chosen to start with. Presets are kept on the server, so your phone and computer share them.
 
 In **Settings**, you can also have the scanner's own button start a scan. It doesn't use the
 options on screen (the button works with no page open): it uses the preset you pick. To start

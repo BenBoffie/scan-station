@@ -91,6 +91,8 @@ function initSettings() {
     $(id).addEventListener("change", () => {
       localStorage.setItem("scan-settings", JSON.stringify(scanSettings()));
       showOptionsSummary();
+      const p = presetChosen();  // options changed by hand: no longer that preset's
+      if (p && PRESET_KEYS.some((k) => String(p[k]) !== String($(k).value))) choosePreset(null, false);
     });
   }
   showOptionsSummary();
@@ -203,13 +205,43 @@ function render() {
 
 // ------------------------------------------------------------ presets
 
+// A preset is chosen, not run: clicking it sets the scan options (shown selected), and Scan new
+// document then scans with them and puts its Paperless details on the new documents. Changing
+// an option by hand unchooses it. Default is chosen to start with.
+let chosenPreset = localStorage.getItem("preset") ?? "default";
+const PRESET_KEYS = ["source", "mode", "resolution", "paper", "split"];
+
+function choosePreset(p, apply = true) {
+  chosenPreset = p ? p.id : "";
+  localStorage.setItem("preset", chosenPreset);
+  if (p && apply) {
+    for (const key of PRESET_KEYS) {
+      if ([...$(key).options].some((o) => o.value === String(p[key]))) $(key).value = p[key];
+    }
+    localStorage.setItem("scan-settings", JSON.stringify(scanSettings()));
+    showOptionsSummary();
+  }
+  render();
+}
+
+const presetChosen = () => (state.presets || []).find((p) => p.id === chosenPreset);
+
 function renderPresets() {
   const box = $("presets");
   box.innerHTML = "";
+  if (state.presets && chosenPreset && !presetChosen()) chosenPreset = "";  // it was deleted
+  if (!renderPresets.applied && presetChosen()) {  // on opening, the chosen preset's options
+    renderPresets.applied = true;
+    const p = presetChosen();
+    for (const key of PRESET_KEYS) {
+      if ([...$(key).options].some((o) => o.value === String(p[key]))) $(key).value = p[key];
+    }
+    showOptionsSummary();
+  }
   for (const p of state.presets || []) {
-    const wrap = el("span", { className: "preset" });
-    const run = button(p.name, `Scan as new: ${presetSummary(p)}`, () => runPreset(p));
-    run.disabled = state.scan.running || scanStarting || !scannerReady;
+    const wrap = el("span", { className: "preset" + (p.id === chosenPreset ? " chosen" : "") });
+    const run = button(p.name, `Use this preset: ${presetSummary(p)}`, () => choosePreset(p.id === chosenPreset ? null : p));
+    run.setAttribute("aria-pressed", p.id === chosenPreset);
     const remove = button("✕", `Delete the ${p.name} preset`, async () => {
       if (!confirm(`Delete the preset "${p.name}"?`)) return;
       act(() => post(`/api/presets/${p.id}/delete`));
@@ -242,13 +274,7 @@ function liveMeta(meta) {
   };
 }
 
-function runPreset(p) {
-  for (const key of ["source", "mode", "resolution", "paper", "split"]) {
-    if ([...$(key).options].some((o) => o.value === String(p[key]))) $(key).value = p[key];
-  }
-  localStorage.setItem("scan-settings", JSON.stringify(scanSettings()));
-  startScan({ ...scanSettings(), into: "new", meta: liveMeta(p.meta) });
-}
+
 
 // Every scan from the page goes through here: one at a time, with feedback straight away.
 async function startScan(body, path = "/api/scan", message = "Getting the scanner ready…") {
@@ -278,7 +304,11 @@ async function savePreset() {
   const meta = doc && EDITABLE.has(doc.status) ? readMeta() : { correspondent: null, document_type: null, tags: [] };
   await act(() => post("/api/presets", { name, ...scanSettings(),
     meta: { correspondent: meta.correspondent, document_type: meta.document_type, tags: meta.tags } }));
-  if (!lastError) closePresetForm();
+  if (!lastError) {
+    closePresetForm();
+    const saved = (state.presets || []).find((p) => p.name.toLowerCase() === name.toLowerCase());
+    if (saved) choosePreset(saved, false);  // what's on screen is now that preset
+  }
 }
 $("preset-save").addEventListener("click", savePreset);
 $("preset-name").addEventListener("keydown", (e) => {
@@ -561,7 +591,8 @@ function poll() {
 
 $("scan-new").addEventListener("click", () => {
   if (scannerChecked && !scannerReady) { photoInto = "new"; $("photo-input").click(); return; }
-  startScan({ ...scanSettings(), into: "new" });
+  const p = presetChosen();
+  startScan({ ...scanSettings(), into: "new", ...(p ? { meta: liveMeta(p.meta) } : {}) });
 });
 $("scan-more").addEventListener("click", () => startScan({ ...scanSettings(), into: "current" }));
 $("split").addEventListener("change", () => render());
