@@ -55,8 +55,8 @@ pretend scanner, not a real one. If you try it, I'd love to hear how it went, go
 - Turns pages the right way up, straightens crooked ones, trims off the scanner background,
   and leaves out blank backs. They're kept, though, in case it gets one wrong.
 - Paints out punched holes, so a blank back with two black holes in it still counts as blank.
-- Fades print showing through thin paper from the other side, and keeps colour scans that have
-  no colour in them as greyscale, which makes them about a third of the size.
+- Keeps colour scans that have no colour in them as greyscale (not black and white, so
+  nothing is lost), and can fade print showing through thin paper from the other side.
 - You can rotate, crop, reorder, rescan and leave out pages, and split or merge documents,
   before anything goes to Paperless.
 - Set the title, date, correspondent, document type and tags for each document, or for a
@@ -270,15 +270,17 @@ Lay a few receipts or cards on the flatbed with a gap between them, scan them as
 it, and press **Separate items**. Each one becomes a document of its own, cut out and squared
 up. It needs a dark background, so scan with the lid open or a dark sheet of paper over them.
 With a white lid, the receipts' edges don't show, and Scan Station can't tell them from the
-sections of an ordinary page. A photo of them on a dark table works too.
+sections of an ordinary page. It doesn't work on photos yet:
+evening out the light in a photo turns a dark table white.
 
 ### Before it uploads
 
 If a document looks like the same paper as something you've uploaded before, Scan Station asks
 before sending it. It compares the first page with the first pages of your last 500 uploads,
 lining them up first, so it isn't fooled by a rescan sitting a little crooked. Next month's
-bill from the same company is a different document and doesn't set it off. Paperless's own
-duplicate check only catches an identical file, which a rescan never is.
+bill from the same company usually doesn't set it off, but a letter where only a date or a
+number has changed can, which is why it only asks. Paperless's own duplicate check only
+catches an identical file, which a rescan never is.
 
 **Download PDF**, under the upload button, saves a document's PDF on its own. To keep a copy of
 every PDF you upload, set a folder in **Settings** (in the container, mount a folder and set
@@ -336,7 +338,7 @@ key at a time, so `{"colour": {"saturation": 0.9}}` changes just that one value.
 | `double_feed_detection` | Stops if two sheets go through together |
 | `blank_page` | A page counts as blank if less than `max_dark_percent` of it is dark (darker than `dark_threshold` out of 255), ignoring `ignore_margin_percent` around each edge |
 | `punch_holes.remove` | Finds punched holes (round, 4 to 9 mm across, at least two in line 5 to 18 mm in from an edge) and paints them in the paper's colour. On by default; set it to `false` to keep them |
-| `show_through` | `remove` fades print showing through from the other side: tones a little darker than the paper go white, and anything darker than that is left alone. `strength` (30) is how far below the paper's own shade it reaches. Pages that are mostly picture are left alone |
+| `show_through` | `remove` fades print showing through from the other side: tones a little darker than the paper go white, and anything darker than that is left alone. `strength` (30) is how far below the paper's own shade it reaches. Off by default, because it can't tell show-through from faded print, so faded receipts and light pencil go with it. Pages that are mostly picture are left alone |
 | `grey_when_colourless` | A colour scan with no real colour in it (no stamp, logo, highlighter or coloured pen) is kept as greyscale |
 | `barcode_split.string` | The separator barcode's text for **Split at barcode sheets**. `PATCHT`, as in Paperless |
 | `scanner_button` | `enabled` starts a scan when the scanner's button is pressed; `preset` is the id of the preset it uses, or empty for the defaults |

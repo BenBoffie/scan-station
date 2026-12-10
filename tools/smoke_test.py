@@ -323,7 +323,9 @@ def main():
           f"colour scan: plain page kept as grey, coloured page as colour ({plain['mode']}, {coloured['mode']})")
     with Image.open(data / "draft" / plain["id"] / "original.png") as im:
         check(im.mode == "L", "the plain page is stored as greyscale")
+    check(post("/api/settings", {"values": {"show_through.remove": True}}).status_code == 200, "show-through removal on")
     bleed, = scan_kinds("bleed", "Gray")
+    post("/api/settings", {"values": {"show_through.remove": False}})
     with Image.open(data / "draft" / bleed["id"] / "original.png") as im:
         # The stand-in scanner's dust specks stay (they are darker); a median filter drops them.
         darkest = im.crop((250, 450, 2000, 3000)).filter(ImageFilter.MedianFilter(5)).getextrema()[0]
@@ -363,6 +365,10 @@ def main():
     check([d["id"] for d in found] == [again_doc] and found[0]["like"]["at"],
           f"the page scanned again is flagged, the new one isn't ({len(found)} found, {time.time() - started:.1f} s)")
     check(post("/api/duplicates", {"ids": []}).get_json()["duplicates"] == [], "nothing to check, nothing found")
+    app.DUP_SECONDS, limit = 0, app.DUP_SECONDS
+    r = post("/api/duplicates", {"ids": [again_doc, fresh_doc]}).get_json()
+    check(r["duplicates"] == [] and len(r["unchecked"]) == 2, "out of time: says which weren't checked")
+    app.DUP_SECONDS = limit
 
     # ---- split at barcode sheets: the PATCHT sheet starts a new document and is dropped
     os.environ["FAKE_KINDS"] = "text,blank,patcht,blank,text,blank,text,oneline"

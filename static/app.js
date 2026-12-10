@@ -553,20 +553,32 @@ async function duplicatesOk(ids) {
   const status = $("status");
   status.className = "status busy";
   status.textContent = "Checking for documents already uploaded…";
-  let found = [];
+  let found = [], unchecked = [];
   try {
-    found = (await post("/api/duplicates", { ids })).duplicates;
+    ({ duplicates: found, unchecked } = await post("/api/duplicates", { ids }));
   } catch (err) {
     found = [];
   }
   render();
-  if (!found.length) return true;
+  if (!found.length && !unchecked.length) return true;
   const lines = found.map((d) => d.like
     ? `Document ${d.number} looks like "${d.like.name}", uploaded ${d.like.at}.`
     : `Document ${d.number} looks like document ${d.twin}, in the same upload.`);
-  return confirm(`${lines.join("\n")}\n\nIt may be the same paper scanned again. Upload anyway?`);
+  if (found.length) lines.push("", "It may be the same paper scanned again.");
+  if (unchecked.length) {
+    lines.push("", `There wasn't time to check ${unchecked.length === 1 ? "document" : "documents"} ` +
+               `${unchecked.join(", ")} against earlier uploads.`);
+  }
+  return confirm(`${lines.join("\n").trim()}\n\nUpload anyway?`);
 }
-$("download").addEventListener("click", () => { location.href = `/api/docs/${state.current}/pdf`; });
+// A link marked as a download, not a page change: the Mac app (WebKit) would otherwise show the
+// PDF in its window, with no way back.
+$("download").addEventListener("click", () => {
+  const link = el("a", { href: `/api/docs/${state.current}/pdf`, download: "" });
+  document.body.append(link);
+  link.click();
+  link.remove();
+});
 $("discard").addEventListener("click", async () => {
   const doc = currentDoc();
   if (!doc) return;

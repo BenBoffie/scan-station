@@ -400,10 +400,11 @@ def lift_show_through(img):
     Tones a little darker than the page's own paper are pushed up to white along a ramp,
     leaving everything darker than the ramp alone, so text and pictures keep their tone while
     faint show-through goes. Only for pages that are mostly paper (not photos), and not line
-    art, which the scanner has already made black and white.
+    art, which the scanner has already made black and white. Off by default: by tone alone,
+    faded print (an old thermal receipt) looks the same as show-through, and goes too.
     """
     cfg = CONFIG.get("show_through", {})
-    if not cfg.get("remove", True) or img.mode not in ("RGB", "L"):
+    if not cfg.get("remove", False) or img.mode not in ("RGB", "L"):
         return img
     grey = ImageOps.grayscale(img)
     grey = grey.reduce(4) if min(grey.size) > 800 else grey
@@ -613,7 +614,9 @@ def ingest(png_path, batch, settings, side):
         fixed = lift_show_through(fixed)
         mode = settings["mode"]
         if mode == "Color" and CONFIG.get("grey_when_colourless", True) and not has_colour(fixed):
-            fixed, mode = fixed.convert("L"), "Gray"  # a third of the size in the PDF, same look
+            # Looks the same. Smaller in the PDF, though JPEG already keeps colour cheaply: a clean
+            # test page came out only 3% smaller; colour noise in a real scan costs more.
+            fixed, mode = fixed.convert("L"), "Gray"
         score = blank_score(fixed)
     fixed.save(folder / "original.png")
     png_path.unlink(missing_ok=True)
@@ -647,6 +650,7 @@ SENT_DIR = DATA / "sent"
 SENT_KEEP = 500           # documents remembered
 DUP_DPI = 150
 DUP_PATCHES = 8           # fewer changed patches than this looks like the same paper
+DUP_SECONDS = 20          # how long the check may hold an upload up before it lets it go
 
 
 def ink_mask(page):
@@ -672,18 +676,30 @@ def rough_print(mask):
     return [round((v - mean) / spread, 3) for v in small]
 
 
-def rough_distance(a, b, w=24, h=34):
-    best = 9.0
+_rough_images = {}
+
+
+def rough_image(values):
+    """A rough print as a small image (40 grey levels to 1), so comparing is done by Pillow."""
+    key = id(values)
+    cached = _rough_images.get(key)
+    if cached is None or cached[0] is not values:
+        img = Image.new("L", (24, 34))
+        img.putdata([max(0, min(255, round(v * 40 + 128))) for v in values])
+        cached = _rough_images[key] = (values, img)
+    return cached[1]
+
+
+def rough_distance(a, b):
+    """How different two rough prints are, allowing a shift of one cell either way."""
+    a, b = rough_image(a), rough_image(b)
+    inner = (1, 1, 23, 33)                 # the edge the shift wraps round is left out
+    best = 255.0
     for dy in (-1, 0, 1):
         for dx in (-1, 0, 1):
-            total = count = 0
-            for y in range(max(0, dy), min(h, h + dy)):
-                row_a, row_b = y * w, (y - dy) * w - dx
-                for x in range(max(0, dx), min(w, w + dx)):
-                    total += abs(a[row_a + x] - b[row_b + x])
-                    count += 1
-            best = min(best, total / count)
-    return best
+            diff = ImageChops.difference(a, ImageChops.offset(b, dx, dy)).crop(inner)
+            best = min(best, ImageStat.Stat(diff).mean[0])
+    return best / 40
 
 
 def _difference(a, b):
@@ -763,6 +779,7 @@ def note_sent_url(doc_id, url):
 
 def looks_sent(mask, sent, skip=()):
     """The earlier upload this page looks like, or None."""
+    _rough_images.clear()
     rough = rough_print(mask)
     close = sorted(((rough_distance(rough, e["print"]), e) for e in sent if e["id"] not in skip),
                    key=lambda pair: pair[0])
@@ -895,10 +912,10 @@ def unwarp(img, corners):
 
 
 
-# Several receipts or cards on one flatbed scan (or one photo): find each, and cut it out.
-# The scan is looked at about 25 dpi. It needs a dark background (the lid open, a dark sheet
-# over them, or a dark table in a photo): on a white lid the receipts' paper doesn't show, and
-# sections of one ordinary page look just like separate receipts. Anything lighter than the
+# Several receipts or cards on one flatbed scan: find each, and cut it out. The scan is looked
+# at about 25 dpi. It needs a dark background (the lid open, or a dark sheet over them): on a
+# white lid the receipts' paper doesn't show, and sections of one ordinary page look just like
+# separate receipts. Not photos yet: evening out a photo's light turns a dark table white. Anything lighter than the
 # background (taken from the scan's outer edge) is marked, nearby marks are joined up, and
 # each separate patch big enough to be a receipt is squared up and cut out.
 
@@ -1155,16 +1172,16 @@ def place_pages(pages, into, split, pages_per_sheet, meta=None):
 def run_scan(settings):
     tmp = Path(tempfile.mkdtemp(prefix="scan-", dir=DATA))
     try:
-        device, detail, _ = find_device()
-        if not device:
-            scan_status.update(error=detail, message="")
-            return
-        args, problem = scan_args(device, settings, str(tmp / "p%04d.png"))
-        if problem:
-            scan_status.update(error=problem, message="")
-            return
-        scan_status.update(message=f"Scanning on {detail}")
-        with device_lock:
+        with device_lock:  # finding, asking and scanning, with no button check in between
+            device, detail, _ = find_device()
+            if not device:
+                scan_status.update(error=detail, message="")
+                return
+            args, problem = scan_args(device, settings, str(tmp / "p%04d.png"))
+            if problem:
+                scan_status.update(error=problem, message="")
+                return
+            scan_status.update(message=f"Scanning on {detail}")
             proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             while proc.poll() is None:
                 # scanimage writes each page as .part and renames it when the page is complete.
@@ -1789,7 +1806,8 @@ def begin_scan(settings):
     """Start a scan in the background. Returns a problem, or "" once it has started."""
     if scan_status["running"]:
         return "Already scanning"
-    device, detail, _ = find_device()  # before making a document, so a failed scan leaves none
+    with device_lock:  # not while a button check has the scanner open
+        device, detail, _ = find_device()  # before making a document, so a failed scan leaves none
     if not device:
         return detail
     with lock:
@@ -1836,12 +1854,12 @@ def watch_button():
         if scan_status["running"]:
             continue            # a button still held when the scan ends doesn't start another
         try:
-            if not device or time.time() - found_at > 60:
-                device, _, _ = find_device()
-                found_at = time.time()
-                if not device:
-                    continue
             with device_lock:
+                if not device or time.time() - found_at > 60:
+                    device, _, _ = find_device()
+                    found_at = time.time()
+                    if not device:
+                        continue
                 out = subprocess.run([SCANIMAGE, "-d", device, "-A"], capture_output=True,
                                      text=True, timeout=15).stdout
         except (OSError, subprocess.TimeoutExpired):
@@ -1882,7 +1900,7 @@ def separate_items(page_id):
     items = find_items(img, page.get("resolution") or 300)
     if len(items) < 2:
         return jsonify({"error": "Couldn't find separate items on this page. Scan them with the lid "
-                        "open or a dark sheet over them (or photograph them on a dark table), with "
+                        "open or a dark sheet over them, with "
                         "at least 1 cm between them."}), 400
     made = []
     for item in items:
@@ -2071,13 +2089,17 @@ def duplicates():
     """Which of these documents look like something already uploaded, or like an earlier one
     in the same list. A warning only: the upload is the user's call."""
     ids = request.get_json().get("ids") or []
+    give_up = time.time() + DUP_SECONDS
     with lock:
         docs = [(d["id"], d["number"], next((dict(p) for p in d["pages"] if not p["excluded"]), None))
                 for d in state["docs"] if d["id"] in ids and d["status"] in ("draft", "failed")]
     docs.sort(key=lambda d: ids.index(d[0]))
-    sent, earlier, found = load_sent(), [], []
+    sent, earlier, found, unchecked = load_sent(), [], [], []
     for doc_id, number, page in docs:
         if page is None:
+            continue
+        if time.time() > give_up:
+            unchecked.append(number)
             continue
         try:
             mask = ink_mask(page)
@@ -2095,7 +2117,7 @@ def duplicates():
             if twin:
                 found.append({"id": doc_id, "number": number, "twin": twin})
         earlier.append((number, mask, rough_print(mask)))
-    return jsonify({"duplicates": found})
+    return jsonify({"duplicates": found, "unchecked": unchecked})
 
 
 @app.get("/api/docs/<doc_id>/pdf")

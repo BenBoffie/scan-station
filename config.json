@@ -37,7 +37,7 @@
     "remove": true
   },
   "show_through": {
-    "remove": true,
+    "remove": false,
     "strength": 30
   },
   "grey_when_colourless": true,
