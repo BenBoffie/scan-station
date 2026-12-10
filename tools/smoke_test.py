@@ -423,6 +423,10 @@ def main():
     before = {d["id"] for d in get("/api/state")["docs"]}
     time.sleep(1)
     check(not get("/api/state")["scan"]["running"], "nothing happens until the button is pressed")
+    seen = get("/api/changes")
+    check(seen["changes"] == get("/api/state")["changes"] and not seen["running"], "the page's change check matches the state")
+    lookups, real_find = [], app.find_device
+    app.find_device = lambda: lookups.append(1) or real_find()
     press.touch()
     for _ in range(50):
         if get("/api/state")["scan"]["running"]:
@@ -433,6 +437,9 @@ def main():
     made = [d for d in st["docs"] if d["id"] not in before]
     check(len(made) == 1 and made[0]["meta"]["correspondent"] == 3 and made[0]["pages"][0]["resolution"] == 150,
           f"the button scanned a new document with the preset: {st['scan']['message']}")
+    app.find_device = real_find
+    check(not lookups, "the button's scan uses the scanner the button check found, without looking it up again")
+    check(get("/api/changes")["changes"] > seen["changes"], "a button scan shows up in the page's change check")
     time.sleep(1)
     check(len(get("/api/state")["docs"]) == len(st["docs"]), "one press, one scan")
     check(post("/api/settings", {"values": {"scanner_button.enabled": False}}).status_code == 200,

@@ -192,7 +192,12 @@ def load_state():
     return data
 
 
+changes = 0  # counts saves, so a page can tell cheaply that something changed elsewhere
+
+
 def save_state():
+    global changes
+    changes += 1
     DRAFT.mkdir(parents=True, exist_ok=True)
     tmp = STATE_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, indent=1))
@@ -1169,11 +1174,13 @@ def place_pages(pages, into, split, pages_per_sheet, meta=None):
     return [d["number"] for d in docs]
 
 
-def run_scan(settings):
+def run_scan(settings, found=None):
+    """found: the (device, description) begin_scan has just looked up, so it isn't looked up
+    again (`scanimage -L` asks every SANE backend, network ones too, which takes seconds)."""
     tmp = Path(tempfile.mkdtemp(prefix="scan-", dir=DATA))
     try:
         with device_lock:  # finding, asking and scanning, with no button check in between
-            device, detail, _ = find_device()
+            device, detail = found or find_device()[:2]
             if not device:
                 scan_status.update(error=detail, message="")
                 return
@@ -1568,6 +1575,7 @@ def public_state():
         "defaults": CONFIG["defaults"],
         "paperless_url": CONFIG["paperless_url"],
         "presets": presets,
+        "changes": changes,
     }
 
 
@@ -1714,6 +1722,13 @@ def get_state():
         return jsonify(public_state())
 
 
+@app.get("/api/changes")
+def get_changes():
+    """Cheap enough to ask every few seconds: has anything changed, and is a scan running?
+    A scan from the scanner's button, or from another device, starts without the page."""
+    return jsonify({"changes": changes, "running": scan_status["running"]})
+
+
 @app.get("/api/scanner")
 def get_scanner():
     """The scanner in use, whether it is tested, what it can do, and every scanner SANE sees."""
@@ -1783,12 +1798,16 @@ def start_scan():
     return jsonify(public_state())
 
 
-def begin_scan(settings):
-    """Start a scan in the background. Returns a problem, or "" once it has started."""
+def begin_scan(settings, found=None):
+    """Start a scan in the background. Returns a problem, or "" once it has started.
+    found: (device, description) when the caller has just found the scanner (the button)."""
     if scan_status["running"]:
         return "Already scanning"
-    with device_lock:  # not while a button check has the scanner open
-        device, detail, _ = find_device()  # before making a document, so a failed scan leaves none
+    if found:
+        device, detail = found
+    else:
+        with device_lock:  # not while a button check has the scanner open
+            device, detail, _ = find_device()  # before making a document, so a failed scan leaves none
     if not device:
         return detail
     with lock:
@@ -1805,7 +1824,7 @@ def begin_scan(settings):
                 state["current"] = doc["id"]
         save_state()
         scan_status.update(running=True, pages=0, message="Starting", error="", target=doc["id"])
-    threading.Thread(target=run_scan, args=(settings,), daemon=True).start()
+    threading.Thread(target=run_scan, args=(settings, (device, detail)), daemon=True).start()
     return ""
 
 
@@ -1826,7 +1845,7 @@ def button_settings():
 
 
 def watch_button():
-    device, found_at, was_down = None, 0.0, False
+    device, detail, found_at, was_down = None, "", 0.0, False
     while True:
         time.sleep(BUTTON_EVERY)
         if not CONFIG.get("scanner_button", {}).get("enabled"):
@@ -1837,7 +1856,7 @@ def watch_button():
         try:
             with device_lock:
                 if not device or time.time() - found_at > 60:
-                    device, _, _ = find_device()
+                    device, detail, _ = find_device()
                     found_at = time.time()
                     if not device:
                         continue
@@ -1851,7 +1870,7 @@ def watch_button():
             settings, problem = button_settings()
             if not problem and settings["split"] == -2 and not ZBARIMG:
                 problem = "the preset splits at barcode sheets, which needs zbar"
-            problem = problem or begin_scan(settings)
+            problem = problem or begin_scan(settings, (device, detail))  # just read, so no lookup
             if problem:
                 scan_status.update(error=f"Scanner button: {problem}", message="")
         was_down = down
@@ -1926,7 +1945,8 @@ def rescan(page_id):
         return jsonify({"error": problem}), 400
     if scan_status["running"]:
         return jsonify({"error": "Already scanning"}), 409
-    device, detail, _ = find_device()
+    with device_lock:  # not while a button check has the scanner open
+        device, detail, _ = find_device()
     if not device:
         return jsonify({"error": detail}), 409
     with lock:
@@ -1937,7 +1957,7 @@ def rescan(page_id):
         settings.update(replace=page_id, replace_side=page.get("side", "front"))
         DATA.mkdir(parents=True, exist_ok=True)
         scan_status.update(running=True, pages=0, message="Starting", error="", target=doc["id"])
-    threading.Thread(target=run_scan, args=(settings,), daemon=True).start()
+    threading.Thread(target=run_scan, args=(settings, (device, detail)), daemon=True).start()
     return jsonify(public_state())
 
 

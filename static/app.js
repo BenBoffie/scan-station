@@ -925,10 +925,25 @@ $("s-reset").addEventListener("click", async () => {
 
 // ------------------------------------------------------------ start
 
+// Scans that start without this page (the scanner's own button, another device) and uploads
+// finishing: a cheap check every 2 seconds while the page is in view.
+async function watchChanges() {
+  if (polling || document.hidden) return;
+  try {
+    const now = await api("/api/changes");
+    if (!now.running && now.changes === state.changes) return;
+    await flushMeta();  // a title being typed is saved to its own document first
+    await refresh();
+    if (busy()) poll();
+  } catch { /* server restarting */ }
+}
+
 (async function start() {
   await refresh();
   initSettings();
   if (busy()) poll();
+  setInterval(watchChanges, 2000);
+  document.addEventListener("visibilitychange", watchChanges);
   // First run: nothing to upload to yet, so start on Settings.
   const settings = await api("/api/settings").catch(() => null);
   if (settings && (!settings.values.paperless_url || !settings.token_saved)) openSettings(true);
