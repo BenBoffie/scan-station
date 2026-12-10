@@ -24,6 +24,18 @@
   document.getElementById("message").textContent =
     q.has("wait") ? "Too many wrong passwords. Wait ten minutes and try again."
     : q.has("wrong") ? "That password is not right." : "";
+  // With SCANSTATION_HTTPS=1 the login cookie is HTTPS only, so a browser on a plain http://
+  // address drops it and comes straight back here. Say so, instead of looping.
+  // (Browsers keep HTTPS-only cookies on localhost, so it works there.)
+  if (location.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
+    fetch("/api/health").then((r) => r.json()).then((h) => {
+      if (!h.https_only) return;
+      document.getElementById("message").textContent =
+        "This is a plain http:// address, and Scan Station only keeps logins over HTTPS " +
+        "(SCANSTATION_HTTPS=1). Open it at its https:// address instead, such as through " +
+        "Tailscale or your reverse proxy.";
+    }).catch(() => {});
+  }
 </script>
 </body>
 </html>

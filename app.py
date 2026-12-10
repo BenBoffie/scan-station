@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 
@@ -1382,8 +1383,24 @@ def paperless(method, path, timeout=120, **kwargs):
     headers = {"Authorization": f"Token {token()}", "Accept": "application/json"}
     resp = requests.request(method, url, headers=headers, timeout=timeout, **kwargs)
     if resp.status_code >= 400:
-        raise RuntimeError(f"Paperless replied {resp.status_code}: {resp.text[:300]}")
+        raise RuntimeError(paperless_error(resp))
     return resp.json()
+
+
+def paperless_error(resp):
+    """Paperless's refusal in words. Its web server answers some refusals with an HTML page."""
+    text = resp.text or ""
+    if "html" not in resp.headers.get("Content-Type", "") and not text.lstrip().startswith("<"):
+        return f"Paperless replied {resp.status_code}: {text[:300]}"
+    if resp.status_code == 400:
+        # Django's bare "Bad Request (400)" page: almost always ALLOWED_HOSTS. With PAPERLESS_URL
+        # set, Paperless only answers to that host name (and localhost).
+        host = urllib.parse.urlsplit(CONFIG["paperless_url"]).hostname or "this address"
+        return (f"Paperless refused the address {CONFIG['paperless_url']} (400 Bad Request). "
+                f"With PAPERLESS_URL set, Paperless only accepts its own address: add {host} to "
+                f"PAPERLESS_ALLOWED_HOSTS in Paperless's settings, then restart Paperless")
+    words = " ".join(re.sub(r"<(script|style)\b.*?</\1>|<[^>]+>", " ", text, flags=re.S | re.I).split())
+    return f"Paperless replied {resp.status_code}: {words[:200]}"
 
 
 def list_all(path, timeout=120):
@@ -1683,7 +1700,8 @@ def guard():
 
 @app.get("/api/health")
 def health():
-    return jsonify({"ok": True})
+    # https_only lets the login page say why a plain http:// address can't keep a login.
+    return jsonify({"ok": True, "https_only": SERVER and app.config.get("SESSION_COOKIE_SECURE", False)})
 
 
 @app.get("/login")

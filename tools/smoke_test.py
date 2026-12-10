@@ -376,6 +376,16 @@ def main():
     live = app.live_meta({"correspondent": 3, "document_type": 9, "tags": [3, 12]})
     check(live == {"correspondent": 3, "document_type": None, "tags": [3]},
           f"a preset's ids Paperless no longer has are dropped for the button: {live}")
+    import requests
+    bad = requests.models.Response()
+    bad.status_code, bad.headers["Content-Type"] = 400, "text/html; charset=utf-8"
+    bad._content = (b'<!doctype html>\n<html lang="en">\n<head>\n  <title>Bad Request (400)</title>\n'
+                    b'</head>\n<body>\n  <h1>Bad Request (400)</h1><p></p>\n</body>\n</html>\n')
+    said = app.paperless_error(bad)
+    check("PAPERLESS_ALLOWED_HOSTS" in said and "127.0.0.1" in said and "<" not in said,
+          f"Paperless's HTML 400 (a host it doesn't accept) explained: {said}")
+    bad.status_code, bad._content = 502, b"<html><body><h1>Bad Gateway</h1></body></html>"
+    check(app.paperless_error(bad) == "Paperless replied 502: Bad Gateway", "other HTML replies shown as words")
 
     # ---- duplicate warning: a page scanned again looks like the upload; a new one doesn't
     sent = json.loads((data / "sent" / "index.json").read_text())

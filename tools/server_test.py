@@ -77,7 +77,8 @@ def main():
     try:
         wait_up(url, proc)
         anon = requests.Session()
-        check(anon.get(url + "/api/health").json() == {"ok": True}, "health check needs no login")
+        health = anon.get(url + "/api/health").json()
+        check(health["ok"] is True and health["https_only"] is False, "health check needs no login")
         r = anon.get(url + "/api/state")
         check(r.status_code == 401, "API refused before logging in")
         r = anon.get(url + "/", allow_redirects=False)

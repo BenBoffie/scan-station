@@ -97,6 +97,11 @@ You don't need a scanner at all to use photos from your phone.
        - /dev/bus/usb:/dev/bus/usb
    ```
 
+   If Paperless has `PAPERLESS_URL` set, it only accepts requests addressed to that host name,
+   so it refuses `http://paperless:8000` with "400 Bad Request". Add the service name to
+   Paperless's own settings: `PAPERLESS_ALLOWED_HOSTS: paperless` (Paperless adds its
+   `PAPERLESS_URL` host and `localhost` to this list itself).
+
 2. Set `PAPERLESS_TOKEN` to a Paperless API token (in Paperless, click your name at the top
    right, then *My Profile*), and `SCANSTATION_PASSWORD` to a password of your choosing. Stack
    variables in Portainer or an `.env` file both work.
@@ -401,8 +406,12 @@ Inside it:
 - **A jam or double feed:** the pages scanned before it are kept. Clear the feeder, put the rest
   back in and choose **Scan more** from the arrow beside the Scan button.
 - **Could not load lists from Paperless:** try **Test connection** in Settings.
+- **Paperless refused the address (400 Bad Request):** Paperless with `PAPERLESS_URL` set only
+  answers to that address. Add the host name Scan Station uses (for example `paperless`) to
+  `PAPERLESS_ALLOWED_HOSTS` in Paperless's settings.
 - **Can't log in to the container, or it says Forbidden:** log in at the same address you use
-  for the app. With `SCANSTATION_HTTPS=1`, logging in only works over `https://`.
+  for the app. With `SCANSTATION_HTTPS=1`, logging in only works over `https://`: on a plain
+  `http://` address (the server's IP and port 8765, say), the login page says so.
 - **A photo comes out cut off or skewed:** the paper needs to stand out from what's under it.
   Try a darker surface, get the whole page in, and avoid strong glare. You can always crop or
   rotate it afterwards.
