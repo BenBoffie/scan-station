@@ -86,9 +86,39 @@ function initSettings() {
     if ($("split").value === "-2") $("split").value = "0";
   }
   for (const id of ["source", "mode", "resolution", "paper", "split"]) {
-    $(id).addEventListener("change", () => localStorage.setItem("scan-settings", JSON.stringify(scanSettings())));
+    $(id).addEventListener("change", () => {
+      localStorage.setItem("scan-settings", JSON.stringify(scanSettings()));
+      showOptionsSummary();
+    });
   }
+  showOptionsSummary();
 }
+
+// The scan options fold into one line, such as "Both sides · Colour · 300 dpi · A4 · Whole load as one".
+function showOptionsSummary() {
+  const shown = (id) => { const o = $(id).selectedOptions[0]; return o ? o.textContent.replace(/ \(.*\)$/, "") : ""; };
+  $("options-summary").textContent = ["source", "mode", "resolution", "paper", "split"].map(shown).filter(Boolean).join(" · ");
+}
+$("options-toggle").addEventListener("click", () => {
+  const open = $("options").hidden;
+  $("options").hidden = !open;
+  $("options-toggle").setAttribute("aria-expanded", open);
+});
+
+// Menus are <details>: one open at a time, closed by a click elsewhere or on one of their items.
+document.addEventListener("click", (e) => {
+  for (const menu of document.querySelectorAll("details.menu[open]")) {
+    if (!menu.contains(e.target) || e.target.closest(".menu-list button")) menu.open = false;
+  }
+});
+
+// Phones show one panel at a time, picked with the tabs along the bottom.
+function showTab(tab) {
+  document.body.dataset.tab = tab;
+  for (const b of document.querySelectorAll(".tabs button")) b.setAttribute("aria-selected", b.dataset.tab === tab);
+  document.querySelector("main").scrollTop = 0;
+}
+for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => showTab(b.dataset.tab));
 
 const scanSettings = () => ({
   source: $("source").value,
@@ -114,13 +144,13 @@ function render() {
   const split = Number($("split").value || 0);
   $("scan-new").disabled = scan.running || !scannerReady;
   $("scan-new").title = scannerReady ? "" : "No scanner found yet";
-  $("scan-new").textContent = scan.running ? "Scanning…" : split === 0 ? "Scan as new document" : "Scan as new documents";
-  $("scan-more").hidden = !canAdd;
+  $("scan-new").textContent = scan.running ? "Scanning…" : split === 0 ? "Scan new document" : "Scan new documents";
+  $("scan-menu").hidden = !canAdd;
+  if (!canAdd) $("scan-menu").open = false;
   $("scan-more").disabled = scan.running || !scannerReady;
   if (canAdd) $("scan-more").textContent = `Scan more into document ${doc.number}`;
   // Photos need no scanner, so they stay on when there isn't one.
   $("photo-new").disabled = !!photoBusy;
-  $("photo-more").hidden = !canAdd;
   $("photo-more").disabled = !!photoBusy || (scan.running && doc && doc.id === scan.target);
   if (canAdd) $("photo-more").textContent = `Add a photo to document ${doc.number}`;
   const status = $("status");
@@ -129,11 +159,24 @@ function render() {
   status.textContent = photoBusy && !scan.running ? photoBusy : !scan.running && lastError ? lastError : scan.running
     ? `${scan.message}${scan.pages && scan.message.startsWith("Scanning") ? `: ${plural(scan.pages, "page")} so far` : ""}`
     : scan.error || scan.message;
+  // On a phone the status floats over the pages: a finished scan's note goes after a few seconds.
+  const calm = !scan.running && !photoBusy && !status.className.includes("error");
+  if (!calm) {
+    clearTimeout(render.calmTimer);
+    render.calm = null;
+  } else if (!render.calm || render.calm.text !== status.textContent) {
+    clearTimeout(render.calmTimer);
+    const note = render.calm = { text: status.textContent, gone: false };
+    render.calmTimer = setTimeout(() => { note.gone = true; $("status").classList.add("quiet"); }, 6000);
+  } else if (render.calm.gone) status.classList.add("quiet");
 
   for (const id of [...selected]) {  // drop ticks on documents that are gone or sent
     const d = state.docs.find((x) => x.id === id);
     if (!d || !EDITABLE.has(d.status)) selected.delete(id);
   }
+  const editable = state.docs.filter((d) => EDITABLE.has(d.status)).length;
+  $("tab-docs").textContent = editable ? `Documents (${editable})` : "Documents";
+  $("tab-details").textContent = selected.size > 1 ? `Selected (${selected.size})` : doc ? `Document ${doc.number}` : "Details";
   renderPresets();
   renderQueue();
   renderDetails(doc);
@@ -223,7 +266,7 @@ function renderQueue() {
       el("span", { className: "sub", textContent: [sub, EDITABLE.has(doc.status) ? plural(n, "page") : ""].filter(Boolean).join(" · ") }),
       el("span", { className: `chip ${kind}`, textContent: label }));
     b.setAttribute("aria-current", doc.id === state.current);
-    b.addEventListener("click", () => act(() => post(`/api/docs/${doc.id}/select`)));
+    b.addEventListener("click", () => { showTab("scan"); act(() => post(`/api/docs/${doc.id}/select`)); });
     const tick = el("input", { type: "checkbox", checked: selected.has(doc.id),
                                disabled: !EDITABLE.has(doc.status), title: "Select for bulk changes" });
     tick.setAttribute("aria-label", `Select document ${doc.number}`);
@@ -256,6 +299,7 @@ function renderDetails(doc) {
   if (doc && doc.document_url) {
     msg.append(el("a", { href: doc.document_url, target: "_blank", rel: "noopener", textContent: "Open in Paperless" }));
   }
+  $("doc-menu").hidden = !editable;
   if (!doc) {
     $("count").textContent = "Scan, or pick a document on the left.";
     shownDocId = null;
@@ -268,7 +312,6 @@ function renderDetails(doc) {
     : "";
   $("send").disabled = n === 0 || (state.scan.running && doc.id === state.scan.target);
   $("download").disabled = $("send").disabled;
-  $("discard").hidden = false;
 
   if (shownDocId !== doc.id) {  // only overwrite the form when switching documents
     shownDocId = doc.id;
@@ -303,26 +346,24 @@ function renderPages(doc) {
     const img = el("img", { src: `/pages/${page.id}/thumb.jpg?v=${page.rev}`, alt: `Page ${i + 1}`, draggable: false });
     const thumb = el("div", { className: "thumb" }, img);
     thumb.addEventListener("click", () => openViewer(i));
+    if (page.blank) thumb.append(el("span", { className: "badge", textContent: "Looks blank" }));
+
+    // The page's tools show on hover (always on a touch screen); the page view has the rest.
+    const tools = el("div", { className: "card-tools" },
+      button("↺", "Rotate left", () => rotate(page.id, 270)),
+      button("↻", "Rotate right", () => rotate(page.id, 90)),
+      button(page.excluded ? "↩" : "✕", page.excluded ? "Include this page" : "Leave this page out",
+             () => setExcluded(page.id, !page.excluded)));
+    if (i > 0) {
+      tools.prepend(button("✂", "Start a new document from this page",
+                           () => act(() => post(`/api/pages/${page.id}/split`))));
+    }
 
     const meta = el("div", { className: "meta" },
       el("span", { className: "num", textContent: page.excluded ? "Left out" : `Page ${number}` }),
       el("span", { textContent: page.photo ? `Photo ${page.batch}` : `Load ${page.batch} · ${page.side}` }));
 
-    const actions = el("div", { className: "actions" },
-      button("↺", "Rotate left", () => rotate(page.id, 270)),
-      button("↻", "Rotate right", () => rotate(page.id, 90)),
-      button(page.excluded ? "Put back" : "Leave out", page.excluded ? "Include this page" : "Leave this page out",
-             () => setExcluded(page.id, !page.excluded)));
-
-    card.append(thumb, meta);
-    if (page.blank) {
-      card.append(el("span", { className: "badge", textContent: page.excluded ? "Looks blank, left out" : "Looks blank" }));
-    }
-    card.append(actions);
-    if (i > 0) {
-      card.append(button("Split here", "Start a new document from this page",
-                         () => act(() => post(`/api/pages/${page.id}/split`)), "link"));
-    }
+    card.append(thumb, tools, meta);
     addDrag(card, doc);
     grid.append(card);
   });
@@ -686,10 +727,12 @@ function showViewer() {
   if (!page) return closeViewer();
   if (cropBox) return;  // leave the page alone while it is being cropped
   $("v-img").src = `/pages/${page.id}/preview.jpg?v=${page.rev}`;
-  $("v-cap").textContent = `${viewerIndex + 1} of ${doc.pages.length}` + (page.excluded ? " (left out)" : "") +
-    (page.crop ? " (cropped)" : "") + ". Arrow keys move, R rotates, X leaves out or puts back, C crops, Esc closes.";
+  $("v-cap").textContent = `Page ${viewerIndex + 1} of ${doc.pages.length}` + (page.excluded ? ", left out" : "") +
+    (page.crop ? ", cropped" : "");
   const editable = EDITABLE.has(doc.status);
-  $("v-crop").hidden = $("v-rescan").hidden = $("v-photo").hidden = $("v-items").hidden = !editable;
+  for (const id of ["v-rotl", "v-rotr", "v-exclude", "v-crop", "v-rescan", "v-more"]) $(id).hidden = !editable;
+  $("v-exclude").textContent = page.excluded ? "Put back" : "Leave out";
+  $("v-more").open = false;
   $("v-items").disabled = state.scan.running && doc.id === state.scan.target;
   $("v-rescan").disabled = state.scan.running || !scannerReady;
   $("v-photo").disabled = !!photoBusy || (state.scan.running && doc.id === state.scan.target);
@@ -716,7 +759,7 @@ function startCrop() {
   img.onload = () => { img.onload = null; drawCrop(); $("crop-box").hidden = false; };
   img.src = `/pages/${page.id}/full.jpg?v=${page.rev}`;
   $("v-cap").textContent = "Drag the edges or corners, or drag the box to move it. Enter applies, Esc cancels.";
-  $("v-crop").hidden = $("v-crop-reset").hidden = $("v-rescan").hidden = $("v-photo").hidden = $("v-items").hidden = true;
+  for (const id of ["v-rotl", "v-rotr", "v-exclude", "v-crop", "v-crop-reset", "v-rescan", "v-more"]) $(id).hidden = true;
   $("v-crop-apply").hidden = $("v-crop-cancel").hidden = false;
 }
 
@@ -769,6 +812,10 @@ $("crop-box").addEventListener("pointerdown", (e) => {
 });
 
 $("v-crop").addEventListener("click", startCrop);
+const viewerPage = () => currentDoc().pages[viewerIndex];
+$("v-rotl").addEventListener("click", async () => { await rotate(viewerPage().id, 270); showViewer(); });
+$("v-rotr").addEventListener("click", async () => { await rotate(viewerPage().id, 90); showViewer(); });
+$("v-exclude").addEventListener("click", async () => { const page = viewerPage(); await setExcluded(page.id, !page.excluded); showViewer(); });
 $("v-rescan").addEventListener("click", () => {
   const page = currentDoc().pages[viewerIndex];
   closeViewer();  // back to the pages, so the scan's progress shows and the new page appears
@@ -873,12 +920,26 @@ async function openSettings(welcome = false) {
   $("s-welcome").hidden = !welcome;
   try { fillSettings(await api("/api/settings")); } catch (err) { $("s-error").textContent = err.message; }
   $("settings").hidden = false;
+  if (welcome) showSection("s-sec-paperless");
   // Refresh the list of connected scanners without holding the sheet up.
   checkScanner().then(() => { if (!$("settings").hidden) fillScannerChoice($("s-scanner").value); });
-  $("s-paperless_url").focus();
 }
 
 const closeSettings = () => { $("settings").hidden = true; };
+
+// One section of Settings at a time.
+function showSection(id) {
+  for (const f of document.querySelectorAll(".s-sections fieldset")) f.hidden = f.id !== id;
+  for (const b of document.querySelectorAll(".s-nav button")) b.setAttribute("aria-selected", b.dataset.section === id);
+}
+for (const b of document.querySelectorAll(".s-nav button")) b.addEventListener("click", () => showSection(b.dataset.section));
+showSection("s-sec-paperless");
+// A field the browser won't accept (a bad address) may be in a section that isn't showing.
+$("settings-form").addEventListener("invalid", (e) => {
+  showSection(e.target.closest("fieldset").id);
+  setTimeout(() => e.target.reportValidity());  // now it's showing, point at it
+}, true);
+$("s-close").addEventListener("click", () => closeSettings());
 
 async function saveSettings() {
   const values = {};
@@ -966,8 +1027,9 @@ let scanner = { devices: [] };
 async function checkScanner() {
   if (state.scan && state.scan.running) return;
   scanner = await api("/api/scanner").catch(() => ({ found: false, detail: "Could not check", devices: [] }));
-  $("scanner").textContent = scanner.found ? `Ready: ${scanner.detail}` : scanner.detail;
-  $("scanner").className = scanner.found ? "muted" : "error";
+  $("scanner").textContent = scanner.detail;
+  $("scanner").className = scanner.found ? "pill ready" : "pill error";
+  $("scanner").title = scanner.found ? "Ready" : "";
   scannerReady = !!scanner.found;
   render();
   // Keep looking while there is none, so plugging one in enables scanning.
@@ -978,6 +1040,7 @@ async function checkScanner() {
   if (scanner.found && scanner.sources) {
     const current = $("source").value;
     fillSelect($("source"), scanner.sources, scanner.sources.includes(current) ? current : scanner.sources[0], sourceLabel);
+    showOptionsSummary();
   }
 }
 

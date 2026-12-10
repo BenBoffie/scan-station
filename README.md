@@ -22,7 +22,7 @@ It's free and open source, and it isn't made by or affiliated with the Paperless
 
 <p>
 <img src="docs/screenshots/page.png" width="49%" alt="A page opened full size, with crop and rotate">
-<img src="docs/screenshots/settings.png" width="49%" alt="Settings: Paperless address, token and scanner choice">
+<img src="docs/screenshots/settings.png" width="49%" alt="Settings, in four sections: Paperless, Scanner, Clean-up and Uploading">
 </p>
 
 *The screenshots use made-up documents. `python tools/demo.py` runs the same demo.*
@@ -227,14 +227,20 @@ Your settings and documents are kept in `~/.local/share/scan-station/`. To updat
 
 ## Using it
 
-1. Load the pages into the feeder the normal way and press **Scan as new document**. (The
+On a phone, the tabs along the bottom switch between the scan, the document list and the
+open document's details.
+
+1. Load the pages into the feeder the normal way and press **Scan new document**. (The
    DR-C125 actually delivers pages upside down. Scan Station turns them back for you.)
-2. If a document is too long for one load, put the next stack in and press **Scan more into
-   document N**. A green edge marks where each load starts.
-3. Have a look over the pages. Click one to see it bigger: the arrow keys move between pages,
-   R rotates, X leaves the page out, C crops and Esc closes it. Drag a page to move it.
+2. If a document is too long for one load, put the next stack in and choose **Scan more into
+   document N** from the arrow beside the Scan button. A green edge marks where each load starts.
+3. Have a look over the pages. Point at one (or, on a phone, look at its corner) for buttons
+   to rotate it, leave it out, or split the document there. Click it to see it bigger, with
+   crop, rescan and more: the arrow keys move between pages, R rotates, X leaves the page out,
+   C crops and Esc closes it. Drag a page to move it.
 4. Add the details on the right if you want to. They save as you type.
-5. Got a pile of separate documents? Pick an option under **New documents** before you scan:
+5. Got a pile of separate documents? Press **Change** under the Scan button and pick an option
+   under **New documents** before you scan:
    - **One per sheet** (or every 2, 3 or 4 sheets) when they're all the same length.
    - **Split at blank sheets** when they're not. Put a blank sheet of paper between each
      document. Any sheet that's blank on both sides starts a new document and gets thrown away.
@@ -242,14 +248,14 @@ Your settings and documents are kept in `~/.local/share/scan-station/`. To updat
      barcode, the same separator Paperless uses. Any barcode zbar can read works: QR,
      Code 128 and the rest. This needs zbar, which is in the container; on a Mac it's
      `brew install zbar`, and on Debian or Ubuntu `sudo apt install zbar-tools`.
-   - If something still ends up joined that shouldn't be, **Split here** on a page fixes it.
+   - If something still ends up joined that shouldn't be, the ✂ button on a page splits the
+     document there.
 6. Press **Upload all** or **Upload this document**. Or tick a few documents and use the
    panel that appears to set their details, upload them or discard them together.
 
 ### Presets and the scanner's button
 
-Set the scan options and the document details the way you want them, then **Save these
-settings as a preset** above the scan options. The preset gets a button of its own that scans
+Set the scan options and the document details the way you want them, then press **+ Save as preset** under the Scan button. The preset gets a button of its own that scans
 new documents with those options and puts that correspondent, document type and tags on each
 of them. Presets are kept on the server, so your phone and computer share them.
 
@@ -260,14 +266,14 @@ know how it goes.
 
 ### Fixing a page
 
-Open a page and press **Rescan this page** to put the sheet back through and swap the new scan
-in. With both sides on, it keeps whichever side the page was. **Replace with a photo** does the
-same with a photo.
+Open a page and press **Rescan** to put the sheet back through and swap the new scan in. With
+both sides on, it keeps whichever side the page was. **More**, then **Replace with a photo**,
+does the same with a photo.
 
 ### Several receipts at once
 
 Lay a few receipts or cards on the flatbed with a gap between them, scan them as one page, open
-it, and press **Separate items**. Each one becomes a document of its own, cut out and squared
+it, and press **More**, then **Separate items**. Each one becomes a document of its own, cut out and squared
 up. It needs a dark background, so scan with the lid open or a dark sheet of paper over them.
 With a white lid, the receipts' edges don't show, and Scan Station can't tell them from the
 sections of an ordinary page. It doesn't work on photos yet:
@@ -282,17 +288,17 @@ bill from the same company usually doesn't set it off, but a letter where only a
 number has changed can, which is why it only asks. Paperless's own duplicate check only
 catches an identical file, which a rescan never is.
 
-**Download PDF**, under the upload button, saves a document's PDF on its own. To keep a copy of
+**Download PDF**, in the ⋯ menu beside the document's name, saves its PDF on its own. To keep a copy of
 every PDF you upload, set a folder in **Settings** (in the container, mount a folder and set
 `SCANSTATION_COPY_DIR`).
 
 ### Photos instead of the scanner
 
-For a single page, it's often quicker to take a photo. Press **Photo as new document** and
+For a single page, it's often quicker to take a photo. Press **Photo** and
 your phone offers to take a photo or pick one from your photo library (on a computer, you
 pick a picture file). On a phone you can choose several at once from the library, and they
 go into one document. **Add a photo to
-document N** adds another page to the same document.
+document N**, from the arrow beside the Scan button, adds another page to the same document.
 
 For the best result, lay the page flat on something darker than the paper, like a table or
 benchtop, with the whole page in the shot. Scan Station finds the paper's edges, straightens
@@ -309,7 +315,7 @@ title the way it would for any upload (from the file name, unless a workflow of 
 
 ## Settings
 
-The **Settings** button (top right) covers the Paperless address and token, which scanner to
+The **Settings** button (top right) has four sections. Between them they cover the Paperless address and token, which scanner to
 use, the scanner's button, turning pages, straightening, double-feed detection, colour
 correction, colour strength, brightness, greyscale for pages with no colour, show-through, how
 fussy it is about blank pages, PDF quality, and a folder for copies. Changes apply from the
@@ -392,7 +398,7 @@ Inside it:
 - **Scanner not found:** check it's switched on and plugged in, then try `scanimage -L`. The USB
   address changes every time you replug it, but Scan Station looks it up fresh for each scan.
 - **A jam or double feed:** the pages scanned before it are kept. Clear the feeder, put the rest
-  back in and press **Scan more**.
+  back in and choose **Scan more** from the arrow beside the Scan button.
 - **Could not load lists from Paperless:** try **Test connection** in Settings.
 - **Can't log in to the container, or it says Forbidden:** log in at the same address you use
   for the app. With `SCANSTATION_HTTPS=1`, logging in only works over `https://`.
