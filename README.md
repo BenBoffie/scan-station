@@ -93,8 +93,9 @@ You don't need a scanner at all to use photos from your phone.
        SCANSTATION_PASSWORD: ${SCANSTATION_PASSWORD}
      volumes:
        - ./scan-station:/data
-     devices:
        - /dev/bus/usb:/dev/bus/usb
+     device_cgroup_rules:
+       - "c 189:* rmw"
    ```
 
    If Paperless has `PAPERLESS_URL` set, it only accepts requests addressed to that host name,
@@ -151,10 +152,20 @@ example. You can check the container sees it with:
 docker exec scan-station scanimage -L
 ```
 
+`/dev/bus/usb` is shared as a folder with the `device_cgroup_rules` line (189 is the number
+Linux gives USB devices), rather than with `devices:`, because `devices:` only covers what was
+plugged in when the container started: a replugged scanner, or one switched off and on, gets a
+new address the container wouldn't see.
+
 If the server lists the scanner but the container doesn't, it's usually permissions. The
 container runs as user 1000, in the `scanner` and `lp` groups, and one of those needs to be
-able to open the USB device. Adding `group_add: ["<the device's group id>"]` usually sorts it
-out, or as a last resort, `user: "0:0"`.
+able to open the USB device. Compare `docker exec scan-station scanimage -L` with
+`docker exec -u 0 scan-station scanimage -L`: if only the second finds it, add
+`group_add: ["<the device's group id>"]`, or run it as `user: "0:0"`. On a Synology NAS the
+USB devices belong to root alone, so `user: "0:0"` is the way.
+
+The image sets `SANE_USB_WORKAROUND=1`. Without it, on a Synology NAS, the DR-C125 answered only
+the first search after switching on, then "Pipe error" until it was switched off and on.
 
 Network scanners that speak eSCL or WSD (most recent network printers and scanners do) should
 be found through `sane-airscan`, which is included. Like everything except the DR-C125, that's

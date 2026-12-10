@@ -20,6 +20,9 @@ services:
       SCANSTATION_HTTPS: "0"
     volumes:
       - ./scan-station:/data
-    devices:
-      # A USB scanner plugged into this server. Leave out for a network scanner.
+      # A USB scanner plugged into this server (leave out for a network scanner). Shared as a
+      # folder, with the rule below, so it still works after the scanner is replugged or
+      # switched off and on (a devices: entry only covers what was plugged in at start).
       - /dev/bus/usb:/dev/bus/usb
+    device_cgroup_rules:
+      - "c 189:* rmw"   # 189: USB devices
