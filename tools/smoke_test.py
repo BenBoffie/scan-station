@@ -254,6 +254,60 @@ def main():
     check(b"%PDF" in pdf and pdf.count(b"/Type /Page") - pdf.count(b"/Type /Pages") == 2,
           "PDF of the two photo pages uploaded")
 
+    # ---- presets: saved in DATA, and their Paperless details go on every new document
+    os.environ["FAKE_DEVICES"] = "canon_dr"
+    receipts = {"name": "Receipts", "source": "ADF Duplex", "mode": "Gray", "resolution": 200,
+                "paper": "A4", "split": 1, "meta": {"correspondent": 3, "document_type": None, "tags": [3]}}
+    check(post("/api/presets", dict(receipts, name=" ")).status_code == 400, "a preset needs a name")
+    check(post("/api/presets", dict(receipts, mode="Sepia")).status_code == 400, "a preset with an unknown setting refused")
+    r = post("/api/presets", receipts)
+    check(r.status_code == 200 and [p["name"] for p in r.get_json()["presets"]] == ["Receipts"], "preset saved")
+    r = post("/api/presets", dict(receipts, name="receipts", resolution=300))
+    saved = json.loads((data / "presets.json").read_text())
+    check(len(saved) == 1 and saved[0]["resolution"] == 300, "saving under the same name replaces it, in the presets file")
+    before = {d["id"] for d in get("/api/state")["docs"]}
+    r = post("/api/scan", {**{k: saved[0][k] for k in ("source", "mode", "resolution", "paper", "split")},
+                           "into": "new", "meta": saved[0]["meta"]})
+    check(r.status_code == 200, "preset scan started")
+    for _ in range(240):
+        state = get("/api/state")
+        if not state["scan"]["running"]:
+            break
+        time.sleep(0.5)
+    made = [d for d in state["docs"] if d["id"] not in before]
+    check(len(made) >= 2 and all(d["meta"]["correspondent"] == 3 and d["meta"]["tags"] == [3]
+                                 and not d["meta"]["title"] for d in made),
+          f"each of the {len(made)} new documents has the preset's correspondent and tags, and no title")
+    r = post(f"/api/presets/{saved[0]['id']}/delete")
+    check(r.status_code == 200 and not r.get_json()["presets"], "preset deleted")
+
+    # ---- rescanning one page: one sheet, the same side kept, in the same place
+    def wait_scan():
+        for _ in range(240):
+            st = get("/api/state")
+            if not st["scan"]["running"]:
+                return st
+            time.sleep(0.5)
+
+    doc = made[0]
+    old = doc["pages"][-1]
+    settings = {"source": "ADF Duplex", "mode": "Gray", "resolution": 200, "paper": "A4", "split": 0}
+    check(post(f"/api/pages/{old['id']}/rescan", settings).status_code == 200, "rescan started")
+    st = wait_scan()
+    again = next(d for d in st["docs"] if d["id"] == doc["id"])
+    new = again["pages"][-1]
+    check(not st["scan"]["error"] and "rescanned" in st["scan"]["message"], f"page rescanned: {st['scan']['error'] or st['scan']['message']}")
+    check(len(again["pages"]) == len(doc["pages"]) and new["id"] != old["id"] and new["side"] == old["side"]
+          and not new["excluded"], "same number of pages, the old one replaced by the same side, kept")
+    check(not (data / "draft" / old["id"]).exists(), "old page's files removed")
+    check(sum(len(d["pages"]) for d in st["docs"]) == sum(len(d["pages"]) for d in state["docs"]),
+          "the other side of the rescanned sheet isn't added anywhere")
+    r = client.post("/api/photo", base_url=base, data={"replace": new["id"], "mode": "Gray",
+                    "photo": (io.BytesIO(fake_photo.photo_jpeg()), "p.jpg")})
+    after = next(d for d in r.get_json()["docs"] if d["id"] == doc["id"])
+    check(r.status_code == 200 and after["pages"][-1]["photo"] and len(after["pages"]) == len(doc["pages"]),
+          "page replaced with a photo")
+
     server.shutdown()
     print("PASS")
 

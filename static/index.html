@@ -33,6 +33,15 @@
   </nav>
 
   <section class="workspace">
+    <div class="presets" id="presets-row">
+      <span id="presets"></span>
+      <button id="preset-add" class="link" title="Saves the sides, colour, resolution, paper and New documents settings below, plus the correspondent, document type and tags of the document on the right">Save these settings as a preset</button>
+      <span id="preset-form" hidden>
+        <input id="preset-name" type="text" maxlength="60" placeholder="Name, e.g. Receipts">
+        <button id="preset-save" class="primary">Save preset</button>
+        <button id="preset-cancel" class="link">Cancel</button>
+      </span>
+    </div>
     <div class="toolbar">
       <label>Sides <select id="source"></select></label>
       <label>Colour <select id="mode"></select></label>
@@ -117,6 +126,8 @@
       <button id="v-crop-apply" class="primary" hidden>Apply crop</button>
       <button id="v-crop-reset" hidden>Undo crop</button>
       <button id="v-crop-cancel" hidden>Cancel</button>
+      <button id="v-rescan" title="Put the sheet back in the scanner, then press this to scan it again in place of this page">Rescan this page</button>
+      <button id="v-photo" title="Take or pick a photo to use in place of this page">Replace with a photo</button>
     </div>
   </figure>
   <button class="nav next" id="v-next" aria-label="Next page">›</button>

@@ -42,6 +42,7 @@ DATA = Path(os.environ.get("SCANSTATION_DATA", _DEFAULT_DATA))
 DRAFT = DATA / "draft"
 OUTBOX = DATA / "outbox"      # PDFs sent to Paperless, kept until Paperless confirms them
 STATE_FILE = DRAFT / "state.json"
+PRESETS_FILE = DATA / "presets.json"
 
 
 def merge(config, extra):
@@ -172,6 +173,25 @@ def save_state():
 
 
 state = load_state()
+
+
+# Presets: scan settings plus the Paperless details to put on the documents they make, kept in
+# a file in DATA so every browser and the Mac app see the same ones.
+def load_presets():
+    try:
+        return json.loads(PRESETS_FILE.read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def save_presets():
+    DATA.mkdir(parents=True, exist_ok=True)
+    tmp = PRESETS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(presets, indent=1))
+    tmp.replace(PRESETS_FILE)
+
+
+presets = load_presets()
 # "target" is the document a running scan fills, fixed when it starts (not whatever is
 # selected when it ends).
 scan_status = {"running": False, "pages": 0, "message": "", "error": "", "target": None}
@@ -225,6 +245,22 @@ def current_doc(create=True):
 def remove_page_files(doc):
     for page in doc["pages"]:
         shutil.rmtree(DRAFT / page["id"], ignore_errors=True)
+
+
+def replace_page(old_id, page):
+    """Put a fresh scan or photo in place of a page. Under the lock. Returns the document, or
+    None if the page has gone or its document is being sent (the caller drops the new page)."""
+    for doc in state["docs"]:
+        for i, old in enumerate(doc["pages"]):
+            if old["id"] == old_id:
+                if doc["status"] not in ("draft", "failed"):
+                    return None
+                doc["status"] = "draft"
+                doc["pages"][i] = dict(page, excluded=False)  # rescanned to be kept
+                shutil.rmtree(DRAFT / old_id, ignore_errors=True)
+                state["current"] = doc["id"]
+                return doc
+    return None
 
 
 # ---------------------------------------------------------------- images
@@ -747,7 +783,12 @@ def scan_args(device, settings, pattern):
     if not options and device.startswith("canon_dr:"):
         # Could not read the options: use the ones known to work on the DR-C125.
         options = scanners.parse_options(CANON_DR_OPTIONS)
-    return scanners.build_args(SCANIMAGE, device, options, settings, width, length, pattern, extras)
+    args, problem = scanners.build_args(SCANIMAGE, device, options, settings, width, length, pattern, extras)
+    if args and settings.get("replace"):
+        # Rescanning one page: one sheet only. scanimage counts sides, so both sides is two.
+        args = [a for a in args if not a.startswith("--batch-count")]
+        args.append(f"--batch-count={2 if settings['source'] == 'ADF Duplex' else 1}")
+    return args, problem
 
 
 # The DR-C125's options as scanimage -A reports them, in case reading them ever fails.
@@ -767,14 +808,15 @@ CANON_DR_OPTIONS = """
 """
 
 
-def place_pages(pages, into, split, pages_per_sheet):
+def place_pages(pages, into, split, pages_per_sheet, meta=None):
     """Put a load's pages into the current document, or into new documents.
 
     into "current": the whole load is added to the current document.
     into "new": split 0 makes one new document; split N makes one per N sheets; split -1
     starts a new document at every blank sheet (all its sides blank), and drops it.
     Returns the numbers of the documents that got pages. The first new document becomes
-    the current one, so its details are on screen.
+    the current one, so its details are on screen. A preset's correspondent, type and tags
+    (meta) go on each new document.
     """
     if not pages:
         return []
@@ -814,6 +856,9 @@ def place_pages(pages, into, split, pages_per_sheet):
             doc = new_doc()
             state["docs"].append(doc)
         doc["pages"] = chunk
+        if meta:
+            doc["meta"].update(correspondent=meta["correspondent"], document_type=meta["document_type"],
+                               tags=list(meta["tags"]))
         docs.append(doc)
     state["current"] = docs[0]["id"]
     return [d["number"] for d in docs]
@@ -867,8 +912,27 @@ def run_scan(settings):
             side = ("front" if i % 2 == 0 else "back") if duplex else "front"
             pages.append(ingest(f, batch, settings, side))
 
+        if settings.get("replace") and pages:
+            # Duplex gives both sides of the sheet: keep the side that is being replaced.
+            old_side = settings.get("replace_side", "front")
+            use = next((p for p in pages if p["side"] == old_side), pages[0])
+            with lock:
+                doc = replace_page(settings["replace"], use)
+                save_state()
+            for p in pages:
+                if p is not use or doc is None:
+                    shutil.rmtree(DRAFT / p["id"], ignore_errors=True)
+            if doc is None:
+                scan_status.update(error="The page was removed, or its document sent, during the scan.",
+                                   message="")
+            elif problem:
+                scan_status.update(error=problem, message="")
+            else:
+                scan_status.update(message=f"Page rescanned in document {doc['number']}.", error="")
+            return
         with lock:
-            numbers = place_pages(pages, settings["into"], settings["split"], 2 if duplex else 1)
+            numbers = place_pages(pages, settings["into"], settings["split"], 2 if duplex else 1,
+                                  settings.get("meta"))
             save_state()
 
         kept = sum(1 for p in pages if (DRAFT / p["id"]).exists())
@@ -1176,6 +1240,7 @@ def public_state():
                     "papers": list(PAPER), "splits": SPLITS},
         "defaults": CONFIG["defaults"],
         "paperless_url": CONFIG["paperless_url"],
+        "presets": presets,
     }
 
 
@@ -1345,20 +1410,44 @@ def get_scanner():
                     "sources": sources, "devices": listed})
 
 
+def scan_settings(body):
+    """The scan settings in a request (or a preset), and a problem if any are unknown."""
+    try:
+        settings = {
+            "source": body.get("source"), "mode": body.get("mode"),
+            "resolution": int(body.get("resolution") or 0), "paper": body.get("paper"),
+            "split": int(body.get("split") or 0),
+            "into": body.get("into") if body.get("into") in ("current", "new") else "new",
+        }
+    except (TypeError, ValueError):
+        return None, "Unknown scan setting"
+    if settings["split"] not in SPLITS:
+        return None, "Unknown split setting"
+    if (settings["source"] not in SOURCES or settings["mode"] not in MODES
+            or settings["resolution"] not in RESOLUTIONS or settings["paper"] not in PAPER):
+        return None, "Unknown scan setting"
+    return settings, ""
+
+
+def clean_meta(meta):
+    """A preset's Paperless details: ids only, nothing else."""
+    meta = meta if isinstance(meta, dict) else {}
+    try:
+        return {"correspondent": int(meta["correspondent"]) if meta.get("correspondent") else None,
+                "document_type": int(meta["document_type"]) if meta.get("document_type") else None,
+                "tags": [int(t) for t in meta.get("tags") or []]}
+    except (TypeError, ValueError):
+        return {"correspondent": None, "document_type": None, "tags": []}
+
+
 @app.post("/api/scan")
 def start_scan():
     body = request.get_json()
-    settings = {
-        "source": body.get("source"), "mode": body.get("mode"),
-        "resolution": int(body.get("resolution", 0)), "paper": body.get("paper"),
-        "split": int(body.get("split") or 0),
-        "into": body.get("into") if body.get("into") in ("current", "new") else "new",
-    }
-    if settings["split"] not in SPLITS:
-        return jsonify({"error": "Unknown split setting"}), 400
-    if (settings["source"] not in SOURCES or settings["mode"] not in MODES
-            or settings["resolution"] not in RESOLUTIONS or settings["paper"] not in PAPER):
-        return jsonify({"error": "Unknown scan setting"}), 400
+    settings, problem = scan_settings(body)
+    if problem:
+        return jsonify({"error": problem}), 400
+    if body.get("meta") and settings["into"] == "new":
+        settings["meta"] = clean_meta(body["meta"])
     if scan_status["running"]:
         return jsonify({"error": "Already scanning"}), 409
     device, detail, _ = find_device()  # before making a document, so a failed scan leaves none
@@ -1382,15 +1471,74 @@ def start_scan():
     return jsonify(public_state())
 
 
+@app.post("/api/pages/<page_id>/rescan")
+def rescan(page_id):
+    """Scan one sheet to replace a page, with the scan settings sent."""
+    settings, problem = scan_settings(request.get_json())
+    if problem:
+        return jsonify({"error": problem}), 400
+    if scan_status["running"]:
+        return jsonify({"error": "Already scanning"}), 409
+    device, detail, _ = find_device()
+    if not device:
+        return jsonify({"error": detail}), 409
+    with lock:
+        if scan_status["running"]:
+            return jsonify({"error": "Already scanning"}), 409
+        doc, page = find_page(page_id)
+        editable(doc)
+        settings.update(replace=page_id, replace_side=page.get("side", "front"))
+        DATA.mkdir(parents=True, exist_ok=True)
+        scan_status.update(running=True, pages=0, message="Starting", error="", target=doc["id"])
+    threading.Thread(target=run_scan, args=(settings,), daemon=True).start()
+    return jsonify(public_state())
+
+
+@app.post("/api/presets")
+def add_preset():
+    body = request.get_json()
+    name = str(body.get("name") or "").strip()[:60]
+    if not name:
+        return jsonify({"error": "Give the preset a name"}), 400
+    settings, problem = scan_settings(body)
+    if problem:
+        return jsonify({"error": problem}), 400
+    preset = {"id": uuid.uuid4().hex, "name": name, **{k: settings[k] for k in
+              ("source", "mode", "resolution", "paper", "split")}, "meta": clean_meta(body.get("meta"))}
+    with lock:
+        same = next((p for p in presets if p["name"].lower() == name.lower()), None)
+        if same:  # saving under an existing name replaces it
+            preset["id"] = same["id"]
+            presets[presets.index(same)] = preset
+        else:
+            presets.append(preset)
+        save_presets()
+        return ok()
+
+
+@app.post("/api/presets/<preset_id>/delete")
+def delete_preset(preset_id):
+    with lock:
+        presets[:] = [p for p in presets if p["id"] != preset_id]
+        save_presets()
+        return ok()
+
+
 @app.post("/api/photo")
 def add_photo():
     """A photo of a page, as a new document or added to the one on screen. No scanner needed."""
     into = "current" if request.form.get("into") == "current" else "new"
     mode = request.form.get("mode") if request.form.get("mode") in MODES else "Color"
     photo = request.files.get("photo")
+    replace = request.form.get("replace") or None
     if photo is None:
         return jsonify({"error": "No photo was sent"}), 400
     with lock:
+        if replace:
+            doc, _ = find_page(replace)
+            editable(doc)
+            if scanning_into(doc):
+                return jsonify({"error": "Wait for the scan to finish"}), 409
         target = current_doc(create=False) if into == "current" else None
         if target and scanning_into(target):
             return jsonify({"error": "Wait for the scan to finish"}), 409
@@ -1403,6 +1551,14 @@ def add_photo():
     except (OSError, ValueError, Image.DecompressionBombError):
         return jsonify({"error": "Scan Station can't read that file as a picture."}), 400
     with lock:
+        if replace:
+            doc = replace_page(replace, page)
+            if doc is None:
+                shutil.rmtree(DRAFT / page["id"], ignore_errors=True)
+                return jsonify({"error": "That page has gone, or its document is being sent"}), 409
+            if not scan_status["running"]:
+                scan_status.update(error="", message=f"Page replaced with a photo in document {doc['number']}.")
+            return ok()
         doc = next((d for d in state["docs"] if d["id"] == target_id
                     and d["status"] in ("draft", "failed") and not scanning_into(d)), None)
         if doc is None:  # a new document, unless the one on screen is still empty

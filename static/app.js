@@ -128,11 +128,82 @@ function render() {
     const d = state.docs.find((x) => x.id === id);
     if (!d || !EDITABLE.has(d.status)) selected.delete(id);
   }
+  renderPresets();
   renderQueue();
   renderDetails(doc);
   renderBulk();
   renderPages(doc);
 }
+
+// ------------------------------------------------------------ presets
+
+function renderPresets() {
+  const box = $("presets");
+  box.innerHTML = "";
+  for (const p of state.presets || []) {
+    const wrap = el("span", { className: "preset" });
+    const run = button(p.name, `Scan as new: ${presetSummary(p)}`, () => runPreset(p));
+    run.disabled = state.scan.running || !scannerReady;
+    const remove = button("✕", `Delete the ${p.name} preset`, async () => {
+      if (!confirm(`Delete the preset "${p.name}"?`)) return;
+      act(() => post(`/api/presets/${p.id}/delete`));
+    }, "remove");
+    remove.setAttribute("aria-label", `Delete the ${p.name} preset`);
+    wrap.append(run, remove);
+    box.append(wrap);
+  }
+}
+
+function presetSummary(p) {
+  const parts = [sourceLabel(p.source), ({ Color: "colour", Gray: "greyscale", Lineart: "black and white" })[p.mode],
+                 `${p.resolution} dpi`, p.paper];
+  const tags = p.meta.tags.length ? plural(p.meta.tags.length, "tag") : "";
+  const who = [...$("correspondent").options].find((o) => o.value === String(p.meta.correspondent));
+  const type = [...$("document_type").options].find((o) => o.value === String(p.meta.document_type));
+  return [...parts, who && who.textContent, type && type.textContent, tags].filter(Boolean).join(", ");
+}
+
+// Ids Paperless no longer has are dropped, so an old preset can't make uploads fail. Only
+// once the lists have loaded: without them, nothing can be checked.
+function liveMeta(meta) {
+  if (!allTags.length && $("correspondent").options.length <= 1) return meta;
+  const has = (id, sel) => [...$(sel).options].some((o) => o.value === String(id));
+  return {
+    correspondent: meta.correspondent && has(meta.correspondent, "correspondent") ? meta.correspondent : null,
+    document_type: meta.document_type && has(meta.document_type, "document_type") ? meta.document_type : null,
+    tags: meta.tags.filter((t) => allTags.some((x) => x.id === t)),
+  };
+}
+
+function runPreset(p) {
+  for (const key of ["source", "mode", "resolution", "paper", "split"]) {
+    if ([...$(key).options].some((o) => o.value === String(p[key]))) $(key).value = p[key];
+  }
+  localStorage.setItem("scan-settings", JSON.stringify(scanSettings()));
+  act(() => post("/api/scan", { ...scanSettings(), into: "new", meta: liveMeta(p.meta) }));
+}
+
+$("preset-add").addEventListener("click", () => {
+  $("preset-form").hidden = false;
+  $("preset-add").hidden = true;
+  $("preset-name").focus();
+});
+const closePresetForm = () => { $("preset-form").hidden = true; $("preset-add").hidden = false; $("preset-name").value = ""; };
+$("preset-cancel").addEventListener("click", closePresetForm);
+async function savePreset() {
+  const name = $("preset-name").value.trim();
+  if (!name) { $("preset-name").focus(); return; }
+  const doc = currentDoc();
+  const meta = doc && EDITABLE.has(doc.status) ? readMeta() : { correspondent: null, document_type: null, tags: [] };
+  await act(() => post("/api/presets", { name, ...scanSettings(),
+    meta: { correspondent: meta.correspondent, document_type: meta.document_type, tags: meta.tags } }));
+  if (!lastError) closePresetForm();
+}
+$("preset-save").addEventListener("click", savePreset);
+$("preset-name").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") savePreset();
+  if (e.key === "Escape") closePresetForm();
+});
 
 function renderQueue() {
   const box = $("docs");
@@ -430,12 +501,15 @@ async function shrinkPhoto(file) {
 
 async function sendPhotos(files) {
   let failed = "";
+  const replace = photoInto.startsWith("replace:") ? photoInto.slice(8) : "";
+  if (replace) files = files.slice(0, 1);  // one page is being replaced
   for (const [i, file] of files.entries()) {
     photoBusy = files.length > 1 ? `Processing photo ${i + 1} of ${files.length}…` : "Processing the photo…";
     render();
     const form = new FormData();
     form.append("photo", await shrinkPhoto(file), "photo.jpg");
-    form.append("into", i === 0 ? photoInto : "current");  // several pictures make one document
+    if (replace) form.append("replace", replace);
+    else form.append("into", i === 0 ? photoInto : "current");  // several pictures make one document
     form.append("mode", $("mode").value);
     await act(() => api("/api/photo", { method: "POST", body: form }));
     failed = lastError || failed;
@@ -567,7 +641,9 @@ function showViewer() {
   $("v-cap").textContent = `${viewerIndex + 1} of ${doc.pages.length}` + (page.excluded ? " (left out)" : "") +
     (page.crop ? " (cropped)" : "") + ". Arrow keys move, R rotates, X leaves out or puts back, C crops, Esc closes.";
   const editable = EDITABLE.has(doc.status);
-  $("v-crop").hidden = !editable;
+  $("v-crop").hidden = $("v-rescan").hidden = $("v-photo").hidden = !editable;
+  $("v-rescan").disabled = state.scan.running || !scannerReady;
+  $("v-photo").disabled = !!photoBusy || (state.scan.running && doc.id === state.scan.target);
   $("v-crop-apply").hidden = $("v-crop-cancel").hidden = true;
   $("v-crop-reset").hidden = !(editable && page.crop);
   $("crop-box").hidden = true;
@@ -591,7 +667,7 @@ function startCrop() {
   img.onload = () => { img.onload = null; drawCrop(); $("crop-box").hidden = false; };
   img.src = `/pages/${page.id}/full.jpg?v=${page.rev}`;
   $("v-cap").textContent = "Drag the edges or corners, or drag the box to move it. Enter applies, Esc cancels.";
-  $("v-crop").hidden = $("v-crop-reset").hidden = true;
+  $("v-crop").hidden = $("v-crop-reset").hidden = $("v-rescan").hidden = $("v-photo").hidden = true;
   $("v-crop-apply").hidden = $("v-crop-cancel").hidden = false;
 }
 
@@ -644,6 +720,14 @@ $("crop-box").addEventListener("pointerdown", (e) => {
 });
 
 $("v-crop").addEventListener("click", startCrop);
+$("v-rescan").addEventListener("click", () => {
+  const page = currentDoc().pages[viewerIndex];
+  act(() => post(`/api/pages/${page.id}/rescan`, scanSettings()));
+});
+$("v-photo").addEventListener("click", () => {
+  photoInto = `replace:${currentDoc().pages[viewerIndex].id}`;
+  $("photo-input").click();
+});
 $("v-crop-apply").addEventListener("click", applyCrop);
 $("v-crop-cancel").addEventListener("click", cancelCrop);
 $("v-crop-reset").addEventListener("click", async () => {

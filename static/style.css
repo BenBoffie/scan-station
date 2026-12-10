@@ -52,6 +52,12 @@ header .badge a { color: inherit; }
 .range output { min-width: 3.5em; text-align: right; color: var(--ink); font-variant-numeric: tabular-nums; }
 main { display: grid; grid-template-columns: 230px 1fr 320px; flex: 1; min-height: 0; }
 .workspace { padding: 1rem 1.25rem; overflow: auto; }
+.presets { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .75rem; }
+.presets #presets { display: contents; }
+.preset { display: inline-flex; align-items: stretch; }
+.preset button:first-child { border-radius: 6px 0 0 6px; }
+.preset button.remove { border-left: none; border-radius: 0 6px 6px 0; padding: .4rem .5rem; color: var(--muted); }
+#preset-form:not([hidden]) { display: inline-flex; gap: .5rem; align-items: center; }
 .toolbar { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; }
 label { display: flex; flex-direction: column; gap: .2rem; font-size: .8rem; color: var(--muted); }
 select, input[type=text], input[type=search] {
