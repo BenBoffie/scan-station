@@ -1826,21 +1826,29 @@ def get_changes():
 @app.get("/api/scanner")
 def get_scanner():
     """The scanner in use, whether it is tested, what it can do, and every scanner SANE sees."""
+    # Wait for the button check (it opens the scanner every second): a scanner that's open
+    # elsewhere is left out of the list, so without this the page said no scanner was found.
+    # A scan holds the lock throughout, so don't wait for one to finish.
+    locked = device_lock.acquire(timeout=20)
     try:
-        devices = scanners.list_devices(SCANIMAGE)
-    except (OSError, subprocess.TimeoutExpired):
-        devices = []
-    profiles = CONFIG.get("scanner_profiles", [])
-    listed = [{"key": scanners.scanner_key(n, d), "description": d, "backend": n.split(":", 1)[0],
-               "tested": bool(scanners.profile_for(n, d, profiles).get("tested"))} for n, d in devices]
-    device, detail, profile = find_device()
-    sources = list(SOURCES)
-    if device:
         try:
-            options = scanners.device_options(SCANIMAGE, device)
-            sources = scanners.sources_offered(options) if options else sources
+            devices = scanners.list_devices(SCANIMAGE)
         except (OSError, subprocess.TimeoutExpired):
-            pass
+            devices = []
+        profiles = CONFIG.get("scanner_profiles", [])
+        listed = [{"key": scanners.scanner_key(n, d), "description": d, "backend": n.split(":", 1)[0],
+                   "tested": bool(scanners.profile_for(n, d, profiles).get("tested"))} for n, d in devices]
+        device, detail, profile = find_device()
+        sources = list(SOURCES)
+        if device:
+            try:
+                options = scanners.device_options(SCANIMAGE, device)
+                sources = scanners.sources_offered(options) if options else sources
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+    finally:
+        if locked:
+            device_lock.release()
     return jsonify({"found": bool(device), "device": device, "detail": detail,
                     "tested": bool(profile.get("tested")), "profile": profile.get("name", ""),
                     "sources": sources, "devices": listed})
