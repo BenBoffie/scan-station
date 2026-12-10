@@ -30,6 +30,7 @@ def free_port():
 class FakePaperless(BaseHTTPRequestHandler):
     """Just enough of the Paperless API, answering in the newer (lowercase) task format."""
     uploads = []
+    refuse = 0   # refuse this many uploads, as a Paperless that's down would
 
     def log_message(self, *args):
         pass
@@ -66,6 +67,10 @@ class FakePaperless(BaseHTTPRequestHandler):
         if not self.authorised():
             return
         body = self.rfile.read(int(self.headers["Content-Length"]))
+        if FakePaperless.refuse:
+            FakePaperless.refuse -= 1
+            self.reply({"detail": "Paperless is down."}, 503)
+            return
         FakePaperless.uploads.append(body)
         self.reply("6a2f0c1e-0000-4000-8000-000000000001")
 
@@ -147,6 +152,8 @@ def main():
     first = get("/api/state")["docs"][0]
     check(post(f"/api/docs/{first['id']}/meta", {"title": "x", "created": "30/11/2026"}).status_code == 400,
           "a date that isn't a date refused")
+    check(post(f"/api/docs/{first['id']}/meta", {"title": "x", "created": "20261130"}).status_code == 200
+          and get("/api/state")["docs"][0]["meta"]["created"] == "2026-11-30", "a compact date stored as 2026-11-30")
     check(post(f"/api/docs/{first['id']}/meta", {"title": "Rates notice", "created": "2026-11-30"}).status_code == 200,
           "title and date set")
     check(post("/api/send-all").status_code == 200, "upload all")
@@ -353,7 +360,22 @@ def main():
     check(doc["meta"]["correspondent"] and saved[0].name.endswith(" Scan.pdf")
           and b'filename="Scan.pdf"' in FakePaperless.uploads[-1],
           "no title: the file is plain Scan.pdf, not named after the correspondent, so Paperless decides")
+    other = next(d for d in get("/api/state")["docs"]
+                 if d["status"] == "draft" and any(not pg["excluded"] for pg in d["pages"]))
+    FakePaperless.refuse = 1
+    check(post(f"/api/docs/{other['id']}/send").status_code == 200, "a document sent while Paperless is down")
+    for _ in range(120):
+        failed = next(d for d in get("/api/state")["docs"] if d["id"] == other["id"])
+        if failed["status"] in ("done", "failed", "rejected"):
+            break
+        time.sleep(0.5)
+    check(failed["status"] == "failed" and len(list(copies.glob("*.pdf"))) == 1,
+          "a failed upload leaves no copy in the folder")
+    FakePaperless.refuse = 0
     check(post("/api/settings", {"values": {"copy_folder": ""}}).status_code == 200, "copy folder cleared")
+    live = app.live_meta({"correspondent": 3, "document_type": 9, "tags": [3, 12]})
+    check(live == {"correspondent": 3, "document_type": None, "tags": [3]},
+          f"a preset's ids Paperless no longer has are dropped for the button: {live}")
 
     # ---- duplicate warning: a page scanned again looks like the upload; a new one doesn't
     sent = json.loads((data / "sent" / "index.json").read_text())

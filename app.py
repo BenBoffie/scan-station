@@ -782,6 +782,18 @@ def note_sent_url(doc_id, url):
         pass
 
 
+def forget_sent(doc_id):
+    try:
+        sent = load_sent()
+        if any(e["id"] == doc_id for e in sent):
+            tmp = SENT_DIR / "index.tmp"
+            tmp.write_text(json.dumps([e for e in sent if e["id"] != doc_id]))
+            tmp.replace(SENT_DIR / "index.json")
+        (SENT_DIR / f"{doc_id}.png").unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
 def looks_sent(mask, sent, skip=()):
     """The earlier upload this page looks like, or None."""
     _rough_images.clear()
@@ -1224,7 +1236,7 @@ def run_scan(settings, found=None):
             scan_status["message"] = f"Processing page {i + 1} of {len(good)}"
             side = ("front" if i % 2 == 0 else "back") if duplex else "front"
             page = ingest(f, batch, settings, side)
-            if settings["split"] == -2 and settings["into"] == "new":
+            if settings["split"] == -2 and settings["into"] == "new" and not settings.get("replace"):
                 scan_status["message"] = f"Looking for barcodes on page {i + 1} of {len(good)}"
                 wanted = CONFIG.get("barcode_split", {}).get("string", "PATCHT")
                 page["separator"] = wanted in barcodes(DRAFT / page["id"] / "original.png")
@@ -1413,6 +1425,18 @@ def copy_folder():
     return Path(folder).expanduser() if folder else None
 
 
+def copy_folder_ready():
+    """Before uploading: the copy folder (if any) exists and can be written. Raises if not."""
+    folder = copy_folder()
+    if folder:
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise RuntimeError(f"couldn't make the copy folder {folder} ({exc.strerror})") from exc
+        if not os.access(folder, os.W_OK):
+            raise RuntimeError(f"can't write to the copy folder {folder}")
+
+
 def save_copy(pdf, safe):
     folder = copy_folder()
     if not folder:
@@ -1435,11 +1459,8 @@ def upload(doc):
     title = (meta.get("title") or "").strip()
     safe = pdf_name(meta)
     pdf_path = OUTBOX / f"{time.strftime('%Y-%m-%d %H%M%S')} {safe}.pdf"
+    copy_folder_ready()  # before sending, so a copy problem stops the upload cleanly
     pdf_path.write_bytes(pdf)
-    try:
-        save_copy(pdf, safe)
-    except OSError as exc:
-        raise RuntimeError(f"couldn't save the copy in {copy_folder()} ({exc.strerror})") from exc
 
     data = []
     if title:
@@ -1459,7 +1480,13 @@ def upload(doc):
         pdf_path.unlink(missing_ok=True)  # the pages are still in the draft
         raise
     remember_sent(doc, pages[0])  # for the duplicate warning; the pages are still here
-    return task_id, pdf_path
+    # The copy only once Paperless has it, so a failed upload (and each retry) leaves none.
+    note = ""
+    try:
+        save_copy(pdf, safe)
+    except OSError as exc:
+        note = f"The copy couldn't be saved in {copy_folder()} ({exc.strerror})."
+    return task_id, pdf_path, note
 
 
 def task_info(task_id):
@@ -1500,11 +1527,11 @@ def worker():
                     save_state()
             if doc:
                 try:
-                    task_id, pdf_path = upload(doc)
+                    task_id, pdf_path, note = upload(doc)
                     with lock:
                         remove_page_files(doc)
                         doc.update(status="processing", task_id=task_id, pdf=str(pdf_path),
-                                   uploaded_at=time.time(), message="Paperless is processing it")
+                                   uploaded_at=time.time(), message="Paperless is processing it" + (f". {note}" if note else ""))
                         save_state()
                 except Exception as exc:
                     with lock:
@@ -1536,6 +1563,7 @@ def worker():
                         if doc["document_url"]:
                             note_sent_url(doc["id"], doc["document_url"])
                     elif status in ("FAILURE", "REVOKED"):
+                        forget_sent(doc["id"])  # not in Paperless, so nothing to warn about later
                         doc.update(status="rejected",
                                    message=f"Paperless could not process it: {task_reason(info)}. "
                                            f"The PDF is kept at {doc['pdf']}.")
@@ -1840,8 +1868,21 @@ def button_settings():
     preset = next((p for p in presets if p["id"] == cfg.get("preset")), None)
     settings, problem = scan_settings({**(preset or {**CONFIG["defaults"], "split": 0}), "into": "new"})
     if settings and preset:
-        settings["meta"] = clean_meta(preset.get("meta"))
+        settings["meta"] = live_meta(clean_meta(preset.get("meta")))
     return settings, problem
+
+
+def live_meta(meta):
+    """A preset's ids, less any Paperless no longer has (a deleted tag would fail the upload).
+    As saved if Paperless can't be asked: the upload then says what's wrong."""
+    try:
+        have = {kind: {x["id"] for x in list_all(f"/api/{kind}/")}
+                for kind in ("correspondents", "document_types", "tags")}
+    except Exception:
+        return meta
+    return {"correspondent": meta["correspondent"] if meta["correspondent"] in have["correspondents"] else None,
+            "document_type": meta["document_type"] if meta["document_type"] in have["document_types"] else None,
+            "tags": [t for t in meta["tags"] if t in have["tags"]]}
 
 
 def watch_button():
@@ -1860,8 +1901,14 @@ def watch_button():
                     found_at = time.time()
                     if not device:
                         continue
-                out = subprocess.run([SCANIMAGE, "-d", device, "-A"], capture_output=True,
-                                     text=True, timeout=15).stdout
+                run = subprocess.run([SCANIMAGE, "-d", device, "-A"], capture_output=True,
+                                     text=True, timeout=15)
+            if run.returncode != 0:
+                # Replugged (a new USB address), switched off, or busy in another app: look it up
+                # again in 10 seconds, not every second (a lookup asks every SANE backend).
+                found_at = min(found_at, time.time() - 50)
+                continue
+            out = run.stdout
         except (OSError, subprocess.TimeoutExpired):
             device = None
             continue
@@ -2069,7 +2116,7 @@ def set_meta(doc_id):
     created = str(body.get("created") or "").strip()
     if created:
         try:
-            datetime.date.fromisoformat(created)
+            created = datetime.date.fromisoformat(created).isoformat()  # 20261210 -> 2026-12-10
         except ValueError:
             return jsonify({"error": "The date should look like 2026-12-10"}), 400
     with lock:
@@ -2493,8 +2540,11 @@ def set_settings():
                 return jsonify({"error": "That preset no longer exists"}), 400
         elif kind == "folder":
             value = str(value or "").strip()
-            if value and SERVER:
-                return jsonify({"error": "In the container, the copy folder is set with SCANSTATION_COPY_DIR"}), 400
+            if SERVER:
+                # The page sends back what it was shown, SCANSTATION_COPY_DIR's value: that's fine.
+                if value and value != os.environ.get("SCANSTATION_COPY_DIR", ""):
+                    return jsonify({"error": "In the container, the copy folder is set with SCANSTATION_COPY_DIR"}), 400
+                continue
             if value and not Path(value).expanduser().is_absolute():
                 return jsonify({"error": "The copy folder needs a full path, like /Users/you/Documents/Scans"}), 400
         elif kind == "scanner":

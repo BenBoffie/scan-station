@@ -67,6 +67,7 @@ def main():
         env.update(SCANSTATION_PORT=str(port), SCANSTATION_PASSWORD_FILE=str(secret),
                    SCANSTATION_TOKEN="0123456789abcdef0123456789abcdef",
                    SCANSTATION_PAPERLESS_URL="http://127.0.0.1:9",
+                   SCANSTATION_COPY_DIR=tempfile.mkdtemp(prefix="scan-copies-"),
                    SCANSTATION_SCANIMAGE=str(ROOT / "tools" / "fake_scanimage.py"),
                    FAKE_KINDS="text,blank,text,blank",
                    PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"])
@@ -135,6 +136,11 @@ def main():
         r = user.post(url + "/api/settings", json={"values": {"copy_folder": "/etc"}}, headers={"Origin": url})
         check(r.status_code == 400 and "SCANSTATION_COPY_DIR" in r.json()["error"],
               "the copy folder can't be set from Settings in the container")
+        if os.environ.get("SCANSTATION_COPY_DIR") or not args.url:
+            shown = settings["values"]["copy_folder"] or settings["copy_dir_from_env"]
+            r = user.post(url + "/api/settings", json={"values": {"copy_folder": shown, "deskew": True}},
+                          headers={"Origin": url})
+            check(r.status_code == 200, f"Settings save with the copy folder SCANSTATION_COPY_DIR set ({r.status_code})")
 
         user.post(url + "/logout", headers={"Origin": url})
         check(user.get(url + "/api/state").status_code == 401, "logging out locks the API again")
