@@ -304,9 +304,8 @@ The photo is shrunk to about 3000 pixels on your phone before it's sent, so it's
 away from home.
 
 If you leave a document's date blank, Paperless reads it from the document, as it does for any
-upload. If you leave the title blank, Paperless names it after the file (unless a workflow of
-yours sets one), so Scan Station names the file after the correspondent and document type (say,
-"Acme Invoice"), or just "Scan" if neither is set.
+upload. If you leave the title blank, the file is just called "Scan", and Paperless decides the
+title the way it would for any upload (from the file name, unless a workflow of yours sets one).
 
 ## Settings
 

@@ -1375,23 +1375,6 @@ def list_all(path):
     return items
 
 
-_names = {"at": 0}
-
-
-def name_of(kind, item_id):
-    """Name of a correspondent or document type, from a list cached for 10 minutes."""
-    if not item_id:
-        return ""
-    if time.time() - _names["at"] > 600:
-        try:
-            for k in ("correspondents", "document_types"):
-                _names[k] = {x["id"]: x["name"] for x in list_all(f"/api/{k}/")}
-            _names["at"] = time.time()
-        except Exception:
-            return ""
-    return _names.get(kind, {}).get(item_id, "")
-
-
 def build_pdf(pages):
     quality = CONFIG["jpeg_quality"]
     images = []
@@ -1410,12 +1393,10 @@ def build_pdf(pages):
 
 
 def pdf_name(meta):
-    """The PDF's file name, without .pdf. With no title Paperless titles the document from the
-    file name, so make that useful."""
+    """The PDF's file name, without .pdf: the title, or just "Scan". With no title, Paperless
+    (or the user's own workflows) decides the title, so the file name suggests nothing."""
     title = (meta.get("title") or "").strip()
-    name = title or " ".join(n for n in (name_of("correspondents", meta.get("correspondent")),
-                                         name_of("document_types", meta.get("document_type"))) if n)
-    return re.sub(r"[^\w\- ]+", "", name)[:80].strip() or "Scan"
+    return re.sub(r"[^\w\- ]+", "", title)[:80].strip() or "Scan"
 
 
 def copy_folder():
@@ -2452,7 +2433,6 @@ def write_overrides(overrides):
     else:
         user.unlink(missing_ok=True)
     reload_config()
-    _names["at"] = 0  # names may come from a different Paperless now
 
 
 @app.get("/api/settings")

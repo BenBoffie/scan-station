@@ -350,6 +350,9 @@ def main():
     saved = list(copies.glob("*.pdf")) if copies.exists() else []
     check(sent["status"] == "done" and len(saved) == 1 and saved[0].read_bytes() in FakePaperless.uploads[-1],
           f"a copy of the uploaded PDF saved in the folder ({[f.name for f in saved]})")
+    check(doc["meta"]["correspondent"] and saved[0].name.endswith(" Scan.pdf")
+          and b'filename="Scan.pdf"' in FakePaperless.uploads[-1],
+          "no title: the file is plain Scan.pdf, not named after the correspondent, so Paperless decides")
     check(post("/api/settings", {"values": {"copy_folder": ""}}).status_code == 200, "copy folder cleared")
 
     # ---- duplicate warning: a page scanned again looks like the upload; a new one doesn't
