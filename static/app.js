@@ -772,6 +772,9 @@ $("v-crop").addEventListener("click", startCrop);
 $("v-rescan").addEventListener("click", () => {
   const page = currentDoc().pages[viewerIndex];
   closeViewer();  // back to the pages, so the scan's progress shows and the new page appears
+  const status = $("status");  // straight away: the scanner takes a few seconds to start
+  status.className = "status busy";
+  status.textContent = "Getting the scanner ready to rescan this page";
   act(() => post(`/api/pages/${page.id}/rescan`, scanSettings()));
 });
 $("v-items").addEventListener("click", async () => {

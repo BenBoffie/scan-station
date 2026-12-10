@@ -1188,7 +1188,7 @@ def run_scan(settings, found=None):
             if problem:
                 scan_status.update(error=problem, message="")
                 return
-            scan_status.update(message=f"Scanning on {detail}")
+            scan_status.update(message="Rescanning this page" if settings.get("replace") else f"Scanning on {detail}")
             proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             while proc.poll() is None:
                 # scanimage writes each page as .part and renames it when the page is complete.
@@ -1956,7 +1956,7 @@ def rescan(page_id):
         editable(doc)
         settings.update(replace=page_id, replace_side=page.get("side", "front"))
         DATA.mkdir(parents=True, exist_ok=True)
-        scan_status.update(running=True, pages=0, message="Starting", error="", target=doc["id"])
+        scan_status.update(running=True, pages=0, message="Getting the scanner ready to rescan this page", error="", target=doc["id"])
     threading.Thread(target=run_scan, args=(settings, (device, detail)), daemon=True).start()
     return jsonify(public_state())
 
