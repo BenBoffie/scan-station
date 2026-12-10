@@ -41,6 +41,9 @@
     "strength": 30
   },
   "grey_when_colourless": true,
+  "barcode_split": {
+    "string": "PATCHT"
+  },
 
   "jpeg_quality": 85,
   "copy_folder": "",

@@ -84,6 +84,26 @@ jobs:
         run: python tools/server_test.py --url http://127.0.0.1:8765 --password container-test-password
       - name: SANE is in the image
         run: docker exec scan scanimage --version
+      - name: zbar in the image reads real separator barcodes (QR and Code 128)
+        run: |
+          pip install qrcode python-barcode
+          python - <<'PY'
+          import barcode, qrcode
+          from barcode.writer import ImageWriter
+          from PIL import Image
+          for name, code in (("qr", qrcode.make("PATCHT").get_image().convert("L")),
+                             ("code128", barcode.get("code128", "PATCHT", writer=ImageWriter()).render().convert("L"))):
+              page = Image.new("L", (2480, 3508), 250)
+              page.paste(code, (900, 1400))
+              page.save(f"{name}.png")
+          PY
+          docker cp qr.png scan:/tmp/qr.png
+          docker cp code128.png scan:/tmp/code128.png
+          docker exec scan python -c "
+          import app, pathlib, sys
+          found = {n: app.barcodes(pathlib.Path(f'/tmp/{n}.png')) for n in ('qr', 'code128')}
+          print(found)
+          sys.exit(0 if all(v == ['PATCHT'] for v in found.values()) else 1)"
       - name: Becomes healthy
         run: |
           for i in $(seq 1 30); do

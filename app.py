@@ -107,6 +107,32 @@ def find_scanimage():
 
 SCANIMAGE = find_scanimage()
 
+
+def find_zbarimg():
+    """zbar's barcode reader, for splitting at barcode sheets. Optional: without it the
+    option is greyed out."""
+    if os.environ.get("SCANSTATION_ZBARIMG"):
+        return os.environ["SCANSTATION_ZBARIMG"]
+    for path in ("/opt/homebrew/bin/zbarimg", "/usr/local/bin/zbarimg", "/usr/bin/zbarimg"):
+        if os.path.exists(path):
+            return path
+    return shutil.which("zbarimg")
+
+
+ZBARIMG = find_zbarimg()
+
+
+def barcodes(path):
+    """The text of every barcode zbar finds on a page image (QR, Code 128, Code 39 and the rest)."""
+    if not ZBARIMG:
+        return []
+    try:
+        found = subprocess.run([ZBARIMG, "--quiet", "--raw", str(path)], capture_output=True,
+                               text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return [line.strip() for line in found.stdout.splitlines() if line.strip()] if found.returncode == 0 else []
+
 # Paper presets in millimetres (width, length). Scans always run the scanner's full length;
 # the preset's width centres the page and the app trims the length.
 PAPER = {
@@ -120,7 +146,7 @@ MAX_LENGTH = 355.6
 SOURCES = ["ADF Duplex", "ADF Front", "Flatbed"]
 MODES = ["Color", "Gray", "Lineart"]
 RESOLUTIONS = [150, 200, 300, 400, 600]
-SPLITS = [0, -1, 1, 2, 3, 4]  # 0: whole load as one; -1: split at blank sheets; N: sheets each
+SPLITS = [0, -1, -2, 1, 2, 3, 4]  # 0: whole load as one; -1: at blank sheets; -2: at barcode sheets; N: sheets each
 
 THUMB_WIDTH = 260
 PREVIEW_LONG_SIDE = 1600
@@ -998,7 +1024,8 @@ def place_pages(pages, into, split, pages_per_sheet, meta=None):
 
     into "current": the whole load is added to the current document.
     into "new": split 0 makes one new document; split N makes one per N sheets; split -1
-    starts a new document at every blank sheet (all its sides blank), and drops it.
+    starts a new document at every blank sheet (all its sides blank), and drops it; split -2
+    does the same at every sheet with the separator barcode on either side.
     Returns the numbers of the documents that got pages. The first new document becomes
     the current one, so its details are on screen. A preset's correspondent, type and tags
     (meta) go on each new document.
@@ -1012,10 +1039,10 @@ def place_pages(pages, into, split, pages_per_sheet, meta=None):
         doc["pages"] += pages
         return [doc["number"]]
     sheets = [pages[i:i + pages_per_sheet] for i in range(0, len(pages), pages_per_sheet)]
-    if split == -1:
+    if split in (-1, -2):
         chunks, chunk = [], []
         for sheet in sheets:
-            if all(p["blank"] for p in sheet):
+            if (all(p["blank"] for p in sheet) if split == -1 else any(p.get("separator") for p in sheet)):
                 for p in sheet:
                     shutil.rmtree(DRAFT / p["id"], ignore_errors=True)
                 if chunk:
@@ -1095,7 +1122,12 @@ def run_scan(settings):
         for i, f in enumerate(good):  # slow part, outside the lock so the page stays live
             scan_status["message"] = f"Processing page {i + 1} of {len(good)}"
             side = ("front" if i % 2 == 0 else "back") if duplex else "front"
-            pages.append(ingest(f, batch, settings, side))
+            page = ingest(f, batch, settings, side)
+            if settings["split"] == -2 and settings["into"] == "new":
+                scan_status["message"] = f"Looking for barcodes on page {i + 1} of {len(good)}"
+                wanted = CONFIG.get("barcode_split", {}).get("string", "PATCHT")
+                page["separator"] = wanted in barcodes(DRAFT / page["id"] / "original.png")
+            pages.append(page)
 
         if settings.get("replace") and pages:
             # Duplex gives both sides of the sheet: keep the side that is being replaced.
@@ -1127,7 +1159,8 @@ def run_scan(settings):
                      else f"documents {numbers[0]} to {numbers[-1]}")
             done = f"Added {kept} page{'s' if kept != 1 else ''} to {where}."
             if dropped:
-                done += f" {dropped} blank separator sheet{'s' if dropped != 1 else ''} removed."
+                kind = "barcode" if settings["split"] == -2 else "blank"
+                done += f" {dropped} {kind} separator sheet{'s' if dropped != 1 else ''} removed."
         else:
             done = "Only blank sheets came through." if pages else "No pages."
         if problem:
@@ -1455,7 +1488,8 @@ def public_state():
         "current": state["current"],
         "scan": scan_status,
         "options": {"sources": SOURCES, "modes": MODES, "resolutions": RESOLUTIONS,
-                    "papers": list(PAPER), "splits": SPLITS},
+                    "papers": list(PAPER), "splits": SPLITS, "barcodes": bool(ZBARIMG),
+                    "barcode_string": CONFIG.get("barcode_split", {}).get("string", "PATCHT")},
         "defaults": CONFIG["defaults"],
         "paperless_url": CONFIG["paperless_url"],
         "presets": presets,
@@ -1666,6 +1700,8 @@ def start_scan():
         return jsonify({"error": problem}), 400
     if body.get("meta") and settings["into"] == "new":
         settings["meta"] = clean_meta(body["meta"])
+    if settings["split"] == -2 and not ZBARIMG:
+        return jsonify({"error": "Splitting at barcode sheets needs zbar (zbarimg), which isn't installed"}), 400
     if scan_status["running"]:
         return jsonify({"error": "Already scanning"}), 409
     device, detail, _ = find_device()  # before making a document, so a failed scan leaves none

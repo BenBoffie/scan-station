@@ -88,6 +88,7 @@ def main():
     port = free_port()
     os.environ.update(SCANSTATION_DATA=str(data), SCANSTATION_PORT=str(port),
                       SCANSTATION_SCANIMAGE=str(ROOT / "tools" / "fake_scanimage.py"),
+                      SCANSTATION_ZBARIMG=str(ROOT / "tools" / "fake_zbarimg.py"),
                       FAKE_KINDS="text,oneline,blank,blank,text,holes")
     keyring = os.environ.get("SMOKE_KEYRING") == "1"
     if not keyring:
@@ -362,6 +363,24 @@ def main():
     check([d["id"] for d in found] == [again_doc] and found[0]["like"]["at"],
           f"the page scanned again is flagged, the new one isn't ({len(found)} found, {time.time() - started:.1f} s)")
     check(post("/api/duplicates", {"ids": []}).get_json()["duplicates"] == [], "nothing to check, nothing found")
+
+    # ---- split at barcode sheets: the PATCHT sheet starts a new document and is dropped
+    os.environ["FAKE_KINDS"] = "text,blank,patcht,blank,text,blank,text,oneline"
+    before = {d["id"] for d in get("/api/state")["docs"]}
+    r = post("/api/scan", {"source": "ADF Duplex", "mode": "Gray", "resolution": 300, "paper": "A4",
+                           "split": -2, "into": "new"})
+    check(r.status_code == 200, "barcode split scan started")
+    st = wait_scan()
+    made = [d for d in st["docs"] if d["id"] not in before]
+    check([len(d["pages"]) for d in made] == [2, 4] and "1 barcode separator sheet removed" in st["scan"]["message"],
+          f"split at the barcode sheet into 2 documents: {st['scan']['message']} {[len(d['pages']) for d in made]}")
+    zbar, app.ZBARIMG = app.ZBARIMG, None
+    r = post("/api/scan", {"source": "ADF Duplex", "mode": "Gray", "resolution": 300, "paper": "A4",
+                           "split": -2, "into": "new"})
+    check(r.status_code == 400 and "zbar" in r.get_json()["error"], "without zbar, barcode splitting is refused clearly")
+    check(not get("/api/state")["options"]["barcodes"], "and the option is reported unavailable")
+    app.ZBARIMG = zbar
+    os.environ["FAKE_KINDS"] = "text,oneline,blank,blank,text,holes"
 
     server.shutdown()
     print("PASS")

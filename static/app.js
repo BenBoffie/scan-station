@@ -78,7 +78,13 @@ function initSettings() {
   fillSelect($("paper"), o.papers, d.paper);
   fillSelect($("split"), o.splits, d.split ?? 0,
              (v) => (v === 0 ? "Whole load as one" : v === -1 ? "Split at blank sheets"
+                     : v === -2 ? `Split at barcode sheets (${o.barcode_string})${o.barcodes ? "" : ": needs zbar"}`
                      : v === 1 ? "One per sheet" : `One per ${v} sheets`));
+  const barcode = [...$("split").options].find((x) => x.value === "-2");
+  if (barcode && !o.barcodes) {
+    barcode.disabled = true;
+    if ($("split").value === "-2") $("split").value = "0";
+  }
   for (const id of ["source", "mode", "resolution", "paper", "split"]) {
     $(id).addEventListener("change", () => localStorage.setItem("scan-settings", JSON.stringify(scanSettings())));
   }

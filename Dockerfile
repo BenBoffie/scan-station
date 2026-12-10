@@ -3,9 +3,9 @@
 FROM python:3.13-slim
 
 # SANE and its drivers (canon_dr, fujitsu, epson2 and the rest), plus sane-airscan for
-# network scanners that speak eSCL or WSD.
+# network scanners that speak eSCL or WSD, and zbar for splitting at barcode sheets.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends sane-utils libsane1 sane-airscan \
+ && apt-get install -y --no-install-recommends sane-utils libsane1 sane-airscan zbar-tools \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
