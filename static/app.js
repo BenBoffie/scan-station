@@ -949,7 +949,7 @@ document.addEventListener("keydown", async (e) => {
 // ------------------------------------------------------------ settings
 
 const SETTING_IDS = ["paperless_url", "paperless_link_url", "scanner", "rotate_degrees", "deskew", "double_feed_detection", "colour.correction",
-  "colour.saturation", "colour.brightness", "grey_when_colourless", "show_through.remove", "blank_page.max_dark_percent", "jpeg_quality", "copy_folder",
+  "colour.saturation", "colour.brightness", "grey_when_colourless", "show_through.remove", "punch_holes.remove", "blank_page.leave_out", "duplicate_warning", "blank_page.max_dark_percent", "jpeg_quality", "copy_folder",
   "scanner_button.enabled", "scanner_button.preset"];
 const sField = (key) => document.getElementById(`s-${key}`);
 const PERCENT = "blank_page.max_dark_percent";
@@ -978,29 +978,28 @@ function fillSettings(s) {
   // What the compose file sets can't be changed here; say so plainly, not just in a tooltip.
   $("s-paperless_url").readOnly = !!s.paperless_url_from_env;
   $("s-url-note").hidden = !s.paperless_url_from_env;
-  $("s-url-note").textContent = "Set in the compose file (SCANSTATION_PAPERLESS_URL). It can't be changed " +
-    "here, so nobody with the Scan Station password can send your token to another server.";
+  $("s-url-note").textContent = "Set in the compose file, so your token can't be sent elsewhere from here.";
   $("s-link-row").hidden = !(s.server || s.values.paperless_link_url);
   $("s-paperless_link_url").readOnly = !!s.link_url_from_env;
-  if (s.link_url_from_env) $("s-link-note").textContent = "Set in the compose file (SCANSTATION_PAPERLESS_LINK_URL).";
+  if (s.link_url_from_env) $("s-link-note").textContent = "Set in the compose file.";
   $("s-token").readOnly = !!s.token_from_env;
-  $("s-token").placeholder = s.token_from_env ? "Set in the compose file" : "Paste a new token to replace the saved one";
+  $("s-token").placeholder = s.token_from_env ? "Set in the compose file" : "Paste a token to replace the saved one";
   $("s-store-note").textContent = s.token_from_env ? ""
     : s.server
-    ? "It's kept in Scan Station's data folder, readable only by Scan Station, and forgotten if the address changes."
-    : `It's kept in the ${s.token_store}, never in a file.`;
+    ? "It's saved in Scan Station's data folder, and cleared if the address changes."
+    : `It's saved in the ${s.token_store}.`;
   // In the container the copy folder comes only from SCANSTATION_COPY_DIR.
   $("s-copy_folder").readOnly = s.server;
   if (s.server) $("s-copy_folder").value = s.copy_dir_from_env;
   $("s-copy_folder").placeholder = s.server ? "Not set (SCANSTATION_COPY_DIR)" : "Blank: no copy";
   showFolderPicker(s.server);
   $("s-copy-hint").textContent = s.server
-    ? "In the container this is set with SCANSTATION_COPY_DIR, a folder you mount."
-    : "A full path, like /Users/you/Documents/Scans. Uploads stop with an error if it can't be written.";
+    ? "Set in the compose file (SCANSTATION_COPY_DIR)."
+    : "A full path, like /Users/you/Documents/Scans.";
   $("s-paperless_url").title = s.paperless_url_from_env ? "Set by SCANSTATION_PAPERLESS_URL" : "";
   $("s-token-state").textContent = s.token_problem ? s.token_problem
-    : s.token_from_env ? "Set in the compose file (SCANSTATION_TOKEN). Change it there."
-    : s.token_saved ? `A token is saved in the ${s.token_store}.` : "No token saved yet.";
+    : s.token_from_env ? "Set in the compose file."
+    : s.token_saved ? "Saved." : "No token saved yet.";
   $("s-token-state").className = "hint " + (s.token_saved ? "ok" : "bad");
 }
 

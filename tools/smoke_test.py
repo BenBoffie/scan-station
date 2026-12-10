@@ -454,6 +454,21 @@ def main():
     r = post("/api/duplicates", {"ids": [again_doc, fresh_doc]}).get_json()
     check(r["duplicates"] == [] and len(r["unchecked"]) == 2, "out of time: says which weren't checked")
     app.DUP_SECONDS = limit
+    check(post("/api/settings", {"values": {"duplicate_warning": False}}).status_code == 200
+          and post("/api/duplicates", {"ids": [again_doc]}).get_json() == {"duplicates": [], "unchecked": []},
+          "duplicate warning switched off: nothing flagged")
+    post("/api/settings", {"values": {"duplicate_warning": True}})
+
+    # ---- blank pages can be kept in
+    post("/api/settings", {"values": {"blank_page.leave_out": False}})
+    kept, = scan_kinds("blank", "Gray")
+    check(kept["blank"] and not kept["excluded"], "leave out blank pages switched off: a blank page is marked, not left out")
+    post("/api/settings", {"values": {"blank_page.leave_out": True}})
+    left, = scan_kinds("blank", "Gray")
+    check(left["blank"] and left["excluded"], "switched back on: a blank page is left out")
+    check(post("/api/settings", {"values": {"punch_holes.remove": False}}).status_code == 200
+          and app.CONFIG["punch_holes"]["remove"] is False, "punched holes switch saved")
+    post("/api/settings", {"values": {"punch_holes.remove": True}})
 
     # ---- split at barcode sheets: the PATCHT sheet starts a new document and is dropped
     os.environ["FAKE_KINDS"] = "text,blank,patcht,blank,text,blank,text,oneline"

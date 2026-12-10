@@ -32,6 +32,7 @@
   "blank_page": {
     "dark_threshold": 200,
     "max_dark_percent": 0.02,
+    "leave_out": true,
     "ignore_margin_percent": 6
   },
   "punch_holes": {
@@ -42,6 +43,7 @@
     "strength": 30
   },
   "grey_when_colourless": true,
+  "duplicate_warning": true,
   "scanner_button": {
     "enabled": false,
     "preset": "default"

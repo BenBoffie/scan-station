@@ -660,7 +660,7 @@ def ingest(png_path, batch, settings, side):
         "blank_score": round(score, 3),
         "blank": blank,
         "holes": holes,
-        "excluded": blank,
+        "excluded": blank and CONFIG["blank_page"].get("leave_out", True),
         "rev": 0,
     }
 
@@ -2258,6 +2258,8 @@ def duplicates():
     """Which of these documents look like something already uploaded, or like an earlier one
     in the same list. A warning only: the upload is the user's call."""
     ids = request.get_json().get("ids") or []
+    if not CONFIG.get("duplicate_warning", True):
+        return jsonify({"duplicates": [], "unchecked": []})
     give_up = time.time() + DUP_SECONDS
     with lock:
         docs = [(d["id"], d["number"], next((dict(p) for p in d["pages"] if not p["excluded"]), None))
@@ -2587,6 +2589,9 @@ SETTINGS = {
     "colour.brightness": ("number", (0.7, 1.3)),
     "grey_when_colourless": ("bool", None),
     "show_through.remove": ("bool", None),
+    "punch_holes.remove": ("bool", None),
+    "blank_page.leave_out": ("bool", None),
+    "duplicate_warning": ("bool", None),
     "blank_page.max_dark_percent": ("number", (0.0, 1.0)),
     "jpeg_quality": ("number", (40, 95)),
     "copy_folder": ("folder", None),
