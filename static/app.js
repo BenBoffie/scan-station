@@ -22,6 +22,7 @@ const STATUS = {
 const EDITABLE = new Set(["draft", "failed"]);
 let scannerReady = false;  // scanning is offered only once a scanner has been found
 let scannerChecked = false;  // the first look for a scanner has finished (it takes a few seconds)
+let scanStarting = "";  // while a scan is starting (the server is finding the scanner): what to show
 let photoBusy = "";        // the message while a photo is being sent and processed
 let photoInto = "new";
 let lastError = "";        // the last action's error, shown until the next action
@@ -138,14 +139,18 @@ function render() {
   if (wasScanning && !state.scan.running) checkScanner();
   wasScanning = state.scan.running;
   const doc = currentDoc();
-  const scan = state.scan;
+  // While a scan is starting (finding the scanner takes a few seconds), show it as under way,
+  // so the buttons grey out at once and can't start it twice.
+  const scan = scanStarting && !state.scan.running
+    ? { ...state.scan, running: true, pages: 0, error: "", message: scanStarting }
+    : state.scan;
 
   // scan bar: "more" adds to the open document; "new" starts new documents
   const canAdd = doc && EDITABLE.has(doc.status) && doc.pages.length > 0;
   const split = Number($("split").value || 0);
   $("scan-new").disabled = scan.running || !scannerReady;
   $("scan-new").title = scannerReady ? "" : "Looking for the scanner";
-  $("scan-new").textContent = scan.running ? "Scanning…" : split === 0 ? "Scan new document" : "Scan new documents";
+  $("scan-new").textContent = scanStarting && !state.scan.running ? "Starting…" : scan.running ? "Scanning…" : split === 0 ? "Scan new document" : "Scan new documents";
   // Once the look for a scanner has found none (a phone with the container, say), the main
   // button takes a photo instead, and the menu offers only photos.
   const photoMain = scannerChecked && !scannerReady && !scan.running;
@@ -204,7 +209,7 @@ function renderPresets() {
   for (const p of state.presets || []) {
     const wrap = el("span", { className: "preset" });
     const run = button(p.name, `Scan as new: ${presetSummary(p)}`, () => runPreset(p));
-    run.disabled = state.scan.running || !scannerReady;
+    run.disabled = state.scan.running || scanStarting || !scannerReady;
     const remove = button("✕", `Delete the ${p.name} preset`, async () => {
       if (!confirm(`Delete the preset "${p.name}"?`)) return;
       act(() => post(`/api/presets/${p.id}/delete`));
@@ -241,7 +246,20 @@ function runPreset(p) {
     if ([...$(key).options].some((o) => o.value === String(p[key]))) $(key).value = p[key];
   }
   localStorage.setItem("scan-settings", JSON.stringify(scanSettings()));
-  act(() => post("/api/scan", { ...scanSettings(), into: "new", meta: liveMeta(p.meta) }));
+  startScan({ ...scanSettings(), into: "new", meta: liveMeta(p.meta) });
+}
+
+// Every scan from the page goes through here: one at a time, with feedback straight away.
+async function startScan(body, path = "/api/scan", message = "Getting the scanner ready…") {
+  if (scanStarting || state.scan.running) return;
+  scanStarting = message;
+  render();
+  try {
+    await act(() => post(path, body));
+  } finally {
+    scanStarting = "";
+    render();
+  }
 }
 
 $("preset-add").addEventListener("click", () => {
@@ -541,9 +559,9 @@ function poll() {
 
 $("scan-new").addEventListener("click", () => {
   if (scannerChecked && !scannerReady) { photoInto = "new"; $("photo-input").click(); return; }
-  act(() => post("/api/scan", { ...scanSettings(), into: "new" }));
+  startScan({ ...scanSettings(), into: "new" });
 });
-$("scan-more").addEventListener("click", () => act(() => post("/api/scan", { ...scanSettings(), into: "current" })));
+$("scan-more").addEventListener("click", () => startScan({ ...scanSettings(), into: "current" }));
 $("split").addEventListener("change", () => render());
 
 // A phone photo is shrunk to about 3000 pixels before it is sent: quicker over a slow link,
@@ -749,7 +767,7 @@ function showViewer() {
   $("v-exclude").textContent = page.excluded ? "Put back" : "Leave out";
   $("v-more").open = false;
   $("v-items").disabled = state.scan.running && doc.id === state.scan.target;
-  $("v-rescan").disabled = state.scan.running || !scannerReady;
+  $("v-rescan").disabled = state.scan.running || scanStarting || !scannerReady;
   $("v-photo").disabled = !!photoBusy || (state.scan.running && doc.id === state.scan.target);
   $("v-crop-apply").hidden = $("v-crop-cancel").hidden = true;
   $("v-crop-reset").hidden = !(editable && page.crop);
@@ -834,10 +852,7 @@ $("v-exclude").addEventListener("click", async () => { const page = viewerPage()
 $("v-rescan").addEventListener("click", () => {
   const page = currentDoc().pages[viewerIndex];
   closeViewer();  // back to the pages, so the scan's progress shows and the new page appears
-  const status = $("status");  // straight away: the scanner takes a few seconds to start
-  status.className = "status busy";
-  status.textContent = "Getting the scanner ready to rescan this page";
-  act(() => post(`/api/pages/${page.id}/rescan`, scanSettings()));
+  startScan(scanSettings(), `/api/pages/${page.id}/rescan`, "Getting the scanner ready to rescan this page");
 });
 $("v-items").addEventListener("click", async () => {
   const page = currentDoc().pages[viewerIndex];
