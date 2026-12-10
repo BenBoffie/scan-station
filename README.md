@@ -48,14 +48,22 @@ pretend scanner, not a real one. If you try it, I'd love to hear how it went, go
   edges of the paper, squares it up and whitens the background so it looks like a scan.
 - Long documents can go through in a few loads, and a pile can be split into separate
   documents as it scans: one per sheet (or every 2, 3 or 4 sheets), or wherever you've put a
-  blank sheet between them.
+  blank sheet or a barcode separator sheet between them.
+- Several receipts laid on the flatbed at once can be cut out into a document each.
+- Presets for the scans you do often ("Receipts: grey, both sides, tag Receipts"), and if
+  you switch it on, the scanner's own button starts a scan.
 - Turns pages the right way up, straightens crooked ones, trims off the scanner background,
   and leaves out blank backs. They're kept, though, in case it gets one wrong.
 - Paints out punched holes, so a blank back with two black holes in it still counts as blank.
-- You can rotate, crop, reorder and leave out pages, and split or merge documents, before
-  anything goes to Paperless.
-- Set the title, correspondent, document type and tags for each document, or for a bunch at
-  once, from your Paperless lists. Leave them blank and Paperless's own matching fills them in.
+- Fades print showing through thin paper from the other side, and keeps colour scans that have
+  no colour in them as greyscale, which makes them about a third of the size.
+- You can rotate, crop, reorder, rescan and leave out pages, and split or merge documents,
+  before anything goes to Paperless.
+- Set the title, date, correspondent, document type and tags for each document, or for a
+  bunch at once, from your Paperless lists. Leave them blank and Paperless works them out
+  itself, as it would for any upload.
+- Warns you before uploading something that looks like the same paper you've uploaded before.
+- Download any document as a PDF, or keep a copy of everything you upload in a folder.
 - Uploads through the Paperless API and keeps an eye on each upload until Paperless has filed
   it, with a link to the new document.
 - Nothing is deleted until Paperless confirms it has the document, so a failed upload doesn't
@@ -103,6 +111,7 @@ These are the settings you can pass in:
 | `SCANSTATION_PAPERLESS_URL` | Where the container can reach Paperless. When it's set here, nobody can change it from the Settings page, so someone who knows the login can't point your token at another server. If you leave it out, set the address in Settings instead |
 | `SCANSTATION_HTTPS` | Set to `1` if you reach it over HTTPS, so the login cookie is only ever sent over HTTPS |
 | `SCANSTATION_NO_LOGIN` | Set to `1` to turn the login off. Only do this if a reverse proxy in front of it already asks for a login |
+| `SCANSTATION_COPY_DIR` | A folder in the container (one you mount) to keep a copy of every PDF uploaded. The Settings page can't change it, so nobody who knows the login can make it write anywhere else |
 
 ### Keep it on your own network
 
@@ -229,9 +238,51 @@ Your settings and documents are kept in `~/.local/share/scan-station/`. To updat
    - **One per sheet** (or every 2, 3 or 4 sheets) when they're all the same length.
    - **Split at blank sheets** when they're not. Put a blank sheet of paper between each
      document. Any sheet that's blank on both sides starts a new document and gets thrown away.
+   - **Split at barcode sheets** does the same with a separator sheet carrying a `PATCHT`
+     barcode, the same separator Paperless uses. Any barcode zbar can read works: QR,
+     Code 128 and the rest. This needs zbar, which is in the container; on a Mac it's
+     `brew install zbar`, and on Debian or Ubuntu `sudo apt install zbar-tools`.
    - If something still ends up joined that shouldn't be, **Split here** on a page fixes it.
 6. Press **Upload all** or **Upload this document**. Or tick a few documents and use the
    panel that appears to set their details, upload them or discard them together.
+
+### Presets and the scanner's button
+
+Set the scan options and the document details the way you want them, then **Save these
+settings as a preset** above the scan options. The preset gets a button of its own that scans
+new documents with those options and puts that correspondent, document type and tags on each
+of them. Presets are kept on the server, so your phone and computer share them.
+
+In **Settings**, you can also have the scanner's own button start a scan, with a preset or the
+default settings. It's off to start with because Scan Station has to check the scanner every
+second while it's on. I haven't tested this on the DR-C125 yet. If you try it, please let me
+know how it goes.
+
+### Fixing a page
+
+Open a page and press **Rescan this page** to put the sheet back through and swap the new scan
+in. With both sides on, it keeps whichever side the page was. **Replace with a photo** does the
+same with a photo.
+
+### Several receipts at once
+
+Lay a few receipts or cards on the flatbed with a gap between them, scan them as one page, open
+it, and press **Separate items**. Each one becomes a document of its own, cut out and squared
+up. It needs a dark background, so scan with the lid open or a dark sheet of paper over them.
+With a white lid, the receipts' edges don't show, and Scan Station can't tell them from the
+sections of an ordinary page. A photo of them on a dark table works too.
+
+### Before it uploads
+
+If a document looks like the same paper as something you've uploaded before, Scan Station asks
+before sending it. It compares the first page with the first pages of your last 500 uploads,
+lining them up first, so it isn't fooled by a rescan sitting a little crooked. Next month's
+bill from the same company is a different document and doesn't set it off. Paperless's own
+duplicate check only catches an identical file, which a rescan never is.
+
+**Download PDF**, under the upload button, saves a document's PDF on its own. To keep a copy of
+every PDF you upload, set a folder in **Settings** (in the container, mount a folder and set
+`SCANSTATION_COPY_DIR`).
 
 ### Photos instead of the scanner
 
@@ -250,16 +301,18 @@ crop it with **C** in the page view. The **Colour** setting applies to photos to
 The photo is shrunk to about 3000 pixels on your phone before it's sent, so it's quick even
 away from home.
 
-If you don't give a document a title, Paperless names it after the file, so Scan Station names
-the file after the correspondent and document type (say, "Acme Invoice"), or just "Scan" if
-neither is set.
+If you leave a document's date blank, Paperless reads it from the document, as it does for any
+upload. If you leave the title blank, Paperless names it after the file (unless a workflow of
+yours sets one), so Scan Station names the file after the correspondent and document type (say,
+"Acme Invoice"), or just "Scan" if neither is set.
 
 ## Settings
 
 The **Settings** button (top right) covers the Paperless address and token, which scanner to
-use, turning pages, straightening, double-feed detection, colour correction, colour strength,
-brightness, how fussy it is about blank pages, and PDF quality. Changes apply from the next
-scan.
+use, the scanner's button, turning pages, straightening, double-feed detection, colour
+correction, colour strength, brightness, greyscale for pages with no colour, show-through, how
+fussy it is about blank pages, PDF quality, and a folder for copies. Changes apply from the
+next scan.
 
 They're saved in a `config.json` file in the data folder (see [Where files go](#where-files-go)),
 which only holds the things you've changed from the built-in [`config.json`](config.json). You
@@ -283,6 +336,11 @@ key at a time, so `{"colour": {"saturation": 0.9}}` changes just that one value.
 | `double_feed_detection` | Stops if two sheets go through together |
 | `blank_page` | A page counts as blank if less than `max_dark_percent` of it is dark (darker than `dark_threshold` out of 255), ignoring `ignore_margin_percent` around each edge |
 | `punch_holes.remove` | Finds punched holes (round, 4 to 9 mm across, at least two in line 5 to 18 mm in from an edge) and paints them in the paper's colour. On by default; set it to `false` to keep them |
+| `show_through` | `remove` fades print showing through from the other side: tones a little darker than the paper go white, and anything darker than that is left alone. `strength` (30) is how far below the paper's own shade it reaches. Pages that are mostly picture are left alone |
+| `grey_when_colourless` | A colour scan with no real colour in it (no stamp, logo, highlighter or coloured pen) is kept as greyscale |
+| `barcode_split.string` | The separator barcode's text for **Split at barcode sheets**. `PATCHT`, as in Paperless |
+| `scanner_button` | `enabled` starts a scan when the scanner's button is pressed; `preset` is the id of the preset it uses, or empty for the defaults |
+| `copy_folder` | A folder to keep a copy of each uploaded PDF in. Mac and Linux only; the container uses `SCANSTATION_COPY_DIR` |
 | `jpeg_quality` | How much colour and grey pages are compressed in the PDF. Black and white pages stay lossless |
 
 ## Other scanners
@@ -322,6 +380,9 @@ Inside it:
 - `config.json` has your settings.
 - `draft/` holds the documents you're working on (as full-resolution PNGs) and the queue, in
   `state.json`. A document's pages are deleted once Paperless accepts it, or when you discard it.
+- `presets.json` has your presets.
+- `sent/` has a small black and white copy of the first page of your last 500 uploads, for
+  the duplicate warning.
 - `outbox/` holds each PDF that's been sent, until Paperless says it's done. If a PDF is left in
   there, Paperless couldn't process it (a duplicate, for example), and the app tells you why.
 
@@ -378,6 +439,8 @@ There are a few test scripts:
 - [`tools/review_test.py`](tools/review_test.py) makes sure bugs that have been fixed stay fixed.
 - [`tools/fake_photo.py`](tools/fake_photo.py) makes a pretend phone photo of a page (tilted,
   shadowed, warm light) for testing photos.
+- [`tools/fake_zbarimg.py`](tools/fake_zbarimg.py) stands in for zbar, reading the pretend
+  scanner's separator sheet. The container test checks the real zbar reads real barcodes.
 
 GitHub runs all of them on Linux and macOS, and builds and tests the container, every time
 something changes. [`tools/demo.py`](tools/demo.py) runs the app with made-up documents, and
@@ -398,7 +461,8 @@ Scan Station is under the [MIT licence](LICENSE).
 It runs SANE's `scanimage` as a separate program. The Mac app and the Linux version don't
 include SANE; you install that yourself, and it's GPL-licensed. The container image is built
 on Debian and does include Debian's SANE packages (`sane-utils`, `libsane1` and
-`sane-airscan`) and Python, each under its own licence (SANE's is the GPL). Their licence texts
+`sane-airscan`), zbar (`zbar-tools`, for barcodes) and Python, each under its own licence
+(SANE's is the GPL, zbar's the LGPL). Their licence texts
 are in the image under `/usr/share/doc`, and the source code is available from
 [Debian](https://sources.debian.org/).
 
