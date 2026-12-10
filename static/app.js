@@ -677,7 +677,8 @@ function showViewer() {
   $("v-cap").textContent = `${viewerIndex + 1} of ${doc.pages.length}` + (page.excluded ? " (left out)" : "") +
     (page.crop ? " (cropped)" : "") + ". Arrow keys move, R rotates, X leaves out or puts back, C crops, Esc closes.";
   const editable = EDITABLE.has(doc.status);
-  $("v-crop").hidden = $("v-rescan").hidden = $("v-photo").hidden = !editable;
+  $("v-crop").hidden = $("v-rescan").hidden = $("v-photo").hidden = $("v-items").hidden = !editable;
+  $("v-items").disabled = state.scan.running && doc.id === state.scan.target;
   $("v-rescan").disabled = state.scan.running || !scannerReady;
   $("v-photo").disabled = !!photoBusy || (state.scan.running && doc.id === state.scan.target);
   $("v-crop-apply").hidden = $("v-crop-cancel").hidden = true;
@@ -703,7 +704,7 @@ function startCrop() {
   img.onload = () => { img.onload = null; drawCrop(); $("crop-box").hidden = false; };
   img.src = `/pages/${page.id}/full.jpg?v=${page.rev}`;
   $("v-cap").textContent = "Drag the edges or corners, or drag the box to move it. Enter applies, Esc cancels.";
-  $("v-crop").hidden = $("v-crop-reset").hidden = $("v-rescan").hidden = $("v-photo").hidden = true;
+  $("v-crop").hidden = $("v-crop-reset").hidden = $("v-rescan").hidden = $("v-photo").hidden = $("v-items").hidden = true;
   $("v-crop-apply").hidden = $("v-crop-cancel").hidden = false;
 }
 
@@ -759,6 +760,13 @@ $("v-crop").addEventListener("click", startCrop);
 $("v-rescan").addEventListener("click", () => {
   const page = currentDoc().pages[viewerIndex];
   act(() => post(`/api/pages/${page.id}/rescan`, scanSettings()));
+});
+$("v-items").addEventListener("click", async () => {
+  const page = currentDoc().pages[viewerIndex];
+  $("v-cap").textContent = "Looking for separate items…";
+  await act(() => post(`/api/pages/${page.id}/items`));
+  if (lastError) { $("v-cap").textContent = lastError; return; }
+  closeViewer();
 });
 $("v-photo").addEventListener("click", () => {
   photoInto = `replace:${currentDoc().pages[viewerIndex].id}`;

@@ -382,6 +382,21 @@ def main():
     app.ZBARIMG = zbar
     os.environ["FAKE_KINDS"] = "text,oneline,blank,blank,text,holes"
 
+    # ---- several receipts on one page: each becomes a document of its own
+    sheet, = scan_kinds("receipts", "Gray")
+    holder = get("/api/state")["current"]
+    before = len(get("/api/state")["docs"])
+    r = post(f"/api/pages/{sheet['id']}/items")
+    st = r.get_json()
+    check(r.status_code == 200 and len(st["docs"]) == before - 1 + 3 and "Separated 3 items" in st["scan"]["message"],
+          f"three receipts separated into three documents: {st.get('scan', st)}")
+    check(not any(d["id"] == holder for d in st["docs"]) and not (data / "draft" / sheet["id"]).exists(),
+          "the page they were on is gone")
+    one = next(d for d in st["docs"] if d["id"] == st["current"])["pages"][0]
+    check(700 <= one["size"][0] <= 900 and 1300 <= one["size"][1] <= 1500, f"a receipt cut out squared up {one['size']}")
+    r = post(f"/api/pages/{one['id']}/items")
+    check(r.status_code == 400 and "separate items" in r.get_json()["error"], "a page with one item says so")
+
     server.shutdown()
     print("PASS")
 

@@ -520,11 +520,11 @@ def edge_angle(img):
     return round(angle, 2) if abs(angle) >= 0.1 else 0.0
 
 
-def skew_angle(img):
+def skew_angle(img, reach=3):
     """Angle in degrees that makes the lines of text level, or 0 if unsure.
 
-    Rotates a small grey copy through -3 to 3 degrees and keeps the angle where the rows
-    are most uneven (text lines and gaps line up with the rows).
+    Rotates a small grey copy through -reach to reach degrees and keeps the angle where the
+    rows are most uneven (text lines and gaps line up with the rows).
     """
     grey = ImageOps.grayscale(img)
     grey.thumbnail((700, 700))
@@ -537,7 +537,7 @@ def skew_angle(img):
         vals = list(rows.getdata())
         return sum((a - b) ** 2 for a, b in zip(vals, vals[1:]))
 
-    coarse = max((a / 2 for a in range(-6, 7)), key=score)
+    coarse = max((a / 2 for a in range(-2 * reach, 2 * reach + 1)), key=score)
     best = max((coarse + a / 10 for a in range(-5, 6)), key=score)
     base = score(0)
     if abs(best) < 0.15 or score(best) < base * 1.05:
@@ -891,6 +891,80 @@ def unwarp(img, corners):
         matrix.append([0, 0, 0, u, v, 1, -u * y, -v * y])
         values.append(y)
     return img.transform((width, height), Image.PERSPECTIVE, solve(matrix, values), Image.BICUBIC)
+
+
+
+# Several receipts or cards on one flatbed scan (or one photo): find each, and cut it out.
+# The scan is looked at about 25 dpi. Anything that differs from the background (taken from
+# the scan's outer edge) is marked, nearby marks are joined up, and each separate patch big
+# enough to be a receipt becomes an item. On a dark background whole receipts stand out and
+# come out squared up; on a white lid only their print does, so each is cut out as the box
+# around its print with a margin.
+
+ITEM_JOIN_MM = 7        # print closer than this belongs to the same item
+ITEM_MIN_MM = 20        # items smaller than this either way are specks, not receipts
+
+
+def find_items(img, resolution):
+    """The separate items on a page, as images, in reading order. One or none means the page
+    holds a single item (or the items touch)."""
+    grey = ImageOps.grayscale(img)
+    step = max(1, round(resolution / 25))
+    small = grey.reduce(step) if step > 1 else grey
+    w, h = small.size
+    per_mm = resolution / step / 25.4
+    ring = [v for y in range(h) for v in (small.getpixel((0, y)), small.getpixel((w - 1, y)))]
+    ring += [v for x in range(w) for v in (small.getpixel((x, 0)), small.getpixel((x, h - 1)))]
+    background = sorted(ring)[len(ring) // 2]
+    marked = small.point(lambda v: 255 if abs(v - background) > 18 else 0)
+    join = int(ITEM_JOIN_MM * per_mm) | 1
+    marked = marked.filter(ImageFilter.MaxFilter(join)).filter(ImageFilter.MinFilter(join))
+    on = bytearray(marked.tobytes())
+    items = []
+    for start in range(w * h):
+        if not on[start]:
+            continue
+        on[start] = 0
+        todo, points = [start], []
+        while todo:
+            i = todo.pop()
+            points.append(i)
+            x, y = i % w, i // w
+            for j, ok in ((i - 1, x > 0), (i + 1, x < w - 1), (i - w, y > 0), (i + w, y < h - 1)):
+                if ok and on[j]:
+                    on[j] = 0
+                    todo.append(j)
+        xs, ys = [i % w for i in points], [i // w for i in points]
+        bw, bh = max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+        if bw < ITEM_MIN_MM * per_mm or bh < ITEM_MIN_MM * per_mm:
+            continue
+        sums = [x + y for x, y in zip(xs, ys)]
+        diffs = [x - y for x, y in zip(xs, ys)]
+        corners = [(xs[sums.index(min(sums))], ys[sums.index(min(sums))]),
+                   (xs[diffs.index(max(diffs))], ys[diffs.index(max(diffs))]),
+                   (xs[sums.index(max(sums))], ys[sums.index(max(sums))]),
+                   (xs[diffs.index(min(diffs))], ys[diffs.index(min(diffs))])]
+        items.append((min(ys), min(xs), max(xs) + 1, max(ys) + 1, len(points), corners))
+    if len(items) < 2:
+        return []
+    out = []
+    whole = background < 160              # a dark background: whole receipts stand out
+    pad = round((2 if whole else 5) * resolution / 25.4)
+    for top, left, right, bottom, count, corners in sorted(items, key=lambda it: (round(it[0] / (h / 6)), it[1])):
+        quad = [((x + .5) * step, (y + .5) * step) for x, y in corners]
+        area = quad_area(quad)
+        if whole and area and count * step * step / area > 0.85 \
+                and area / ((right - left) * (bottom - top) * step * step) < 0.97:
+            out.append(unwarp(img, quad))     # a turned receipt, standing out whole: square it up
+        else:
+            item = img.crop((max(0, left * step - pad), max(0, top * step - pad),
+                             min(img.width, right * step + pad), min(img.height, bottom * step + pad)))
+            angle = skew_angle(item, reach=12)   # a receipt laid down at an angle
+            if angle:
+                fill = background if item.mode == "L" else (background,) * len(item.getbands())
+                item = item.rotate(angle, resample=Image.BICUBIC, expand=True, fillcolor=fill)
+            out.append(item)
+    return out
 
 
 def even_light(img):
@@ -1723,6 +1797,58 @@ def start_scan():
         scan_status.update(running=True, pages=0, message="Starting", error="", target=doc["id"])
     threading.Thread(target=run_scan, args=(settings,), daemon=True).start()
     return jsonify(public_state())
+
+
+@app.post("/api/pages/<page_id>/items")
+def separate_items(page_id):
+    """Several receipts or cards on one page: each becomes a document of its own, with the
+    page's correspondent, type and tags. The page itself goes."""
+    with lock:
+        doc, page = find_page(page_id)
+        editable(doc)
+        if scanning_into(doc):
+            return jsonify({"error": "Wait for the scan to finish"}), 409
+        page = dict(page)
+    with Image.open(page_dir(page_id) / "original.png") as img:
+        img.load()
+    items = find_items(img, page.get("resolution") or 300)
+    if len(items) < 2:
+        return jsonify({"error": "Couldn't find separate items on this page. Leave a gap of at least "
+                        "1 cm between them, and with a white lid, scan with the lid open or a dark "
+                        "sheet over them."}), 400
+    made = []
+    for item in items:
+        new_id = uuid.uuid4().hex
+        (DRAFT / new_id).mkdir(parents=True)
+        item.save(DRAFT / new_id / "original.png")
+        size = make_derivatives(new_id)
+        made.append(dict(page, id=new_id, size=size, rev=0, crop=None, blank=False, excluded=False,
+                         blank_score=None, holes=0))
+    with lock:
+        doc, still = next(((d, p) for d in state["docs"] for p in d["pages"] if p["id"] == page_id),
+                          (None, None))
+        if doc is None or doc["status"] not in ("draft", "failed"):
+            for p in made:
+                shutil.rmtree(DRAFT / p["id"], ignore_errors=True)
+            return jsonify({"error": "That page has gone, or its document is being sent"}), 409
+        doc["pages"].remove(still)
+        shutil.rmtree(DRAFT / page_id, ignore_errors=True)
+        at = state["docs"].index(doc) + 1
+        new = []
+        for p in made:
+            d = new_doc()
+            d["meta"].update(correspondent=doc["meta"]["correspondent"],
+                             document_type=doc["meta"]["document_type"], tags=list(doc["meta"]["tags"]))
+            d["pages"] = [p]
+            new.append(d)
+        state["docs"][at:at] = new
+        if not doc["pages"]:
+            state["docs"].remove(doc)
+        state["current"] = new[0]["id"]
+        if not scan_status["running"]:
+            scan_status.update(error="", message=f"Separated {len(new)} items into documents "
+                               f"{new[0]['number']} to {new[-1]['number']}.")
+        return ok()
 
 
 @app.post("/api/pages/<page_id>/rescan")
