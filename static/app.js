@@ -91,8 +91,7 @@ function initSettings() {
     $(id).addEventListener("change", () => {
       localStorage.setItem("scan-settings", JSON.stringify(scanSettings()));
       showOptionsSummary();
-      const p = presetChosen();  // options changed by hand: no longer that preset's
-      if (p && PRESET_KEYS.some((k) => String(p[k]) !== String($(k).value))) choosePreset(null, false);
+      renderPresets();  // a chosen preset whose options were changed shows as edited
     });
   }
   showOptionsSummary();
@@ -207,7 +206,8 @@ function render() {
 
 // A preset is chosen, not run: clicking it sets the scan options (shown selected), and Scan new
 // document then scans with them and puts its Paperless details on the new documents. Changing
-// an option by hand unchooses it. Default is chosen to start with.
+// an option by hand keeps it chosen, marked edited, with Update and Undo changes beside it:
+// nothing is saved into a preset without a click. Default is chosen to start with.
 let chosenPreset = localStorage.getItem("preset") ?? "default";
 const PRESET_KEYS = ["source", "mode", "resolution", "paper", "split"];
 
@@ -225,6 +225,11 @@ function choosePreset(p, apply = true) {
 }
 
 const presetChosen = () => (state.presets || []).find((p) => p.id === chosenPreset);
+const presetEdited = (p) => PRESET_KEYS.some((k) => String(p[k]) !== String($(k).value));
+
+async function updatePreset(p) {
+  await act(() => post("/api/presets", { name: p.name, ...scanSettings(), meta: p.meta }));
+}
 
 function renderPresets() {
   const box = $("presets");
@@ -239,8 +244,11 @@ function renderPresets() {
     showOptionsSummary();
   }
   for (const p of state.presets || []) {
-    const wrap = el("span", { className: "preset" + (p.id === chosenPreset ? " chosen" : "") });
-    const run = button(p.name, `Use this preset: ${presetSummary(p)}`, () => choosePreset(p.id === chosenPreset ? null : p));
+    const chosen = p.id === chosenPreset, edited = chosen && presetEdited(p);
+    const wrap = el("span", { className: "preset" + (chosen ? " chosen" : "") + (edited ? " edited" : "") });
+    const run = button(edited ? `${p.name} (edited)` : p.name,
+      edited ? `Chosen, with options changed. Saved: ${presetSummary(p)}` : `Use this preset: ${presetSummary(p)}`,
+      () => (edited ? choosePreset(p) : choosePreset(chosen ? null : p)));
     run.setAttribute("aria-pressed", p.id === chosenPreset);
     const remove = button("✕", `Delete the ${p.name} preset`, async () => {
       if (!confirm(`Delete the preset "${p.name}"?`)) return;
@@ -250,6 +258,11 @@ function renderPresets() {
     wrap.append(run);
     if (p.id !== "default") wrap.append(remove);  // the Default preset stays; saving one named Default changes it
     box.append(wrap);
+    if (edited) {
+      box.append(el("span", { className: "preset-edits" },
+        button(`Update ${p.name}`, `Save these options into the ${p.name} preset`, () => updatePreset(p), "link"),
+        button("Undo changes", `Put the ${p.name} preset's options back`, () => choosePreset(p), "link")));
+    }
   }
 }
 

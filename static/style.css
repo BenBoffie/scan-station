@@ -271,3 +271,5 @@ details.info p { margin-top: .3rem; }
 .preset button:only-child { border-radius: 999px; padding: .25rem .8rem; }
 .preset.chosen button { background: var(--accent-soft); border-color: var(--accent); color: var(--ink); }
 .preset.chosen button:first-child { font-weight: 600; }
+.preset.edited button:first-child { font-style: italic; }
+.preset-edits { display: inline-flex; gap: .7rem; font-size: .8rem; color: var(--muted); }

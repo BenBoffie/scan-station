@@ -284,7 +284,7 @@ open document's details.
 
 Set the scan options and the document details the way you want them, then press **+ Save as preset** under the Scan button. Click a preset to choose it:
 it sets the scan options, and **Scan new document** then puts its correspondent, document type
-and tags on each new document. Changing an option by hand unchooses it. **Default** (the
+and tags on each new document. Changing an option keeps it chosen, marked **(edited)**, for this scan: **Update** saves the change into the preset, and **Undo changes** puts its options back. **Default** (the
 built-in options, whole load as one document) is chosen to start with. Presets are kept on the server, so your phone and computer share them.
 
 In **Settings**, you can also have the scanner's own button start a scan. It doesn't use the
