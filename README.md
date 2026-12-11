@@ -53,8 +53,8 @@ Paperless does the text recognition (OCR). Scan Station sends it the page images
        - "8765:8765"
      environment:
        SCANSTATION_PAPERLESS_URL: http://paperless:8000
-       SCANSTATION_TOKEN: ${PAPERLESS_TOKEN}
-       SCANSTATION_PASSWORD: ${SCANSTATION_PASSWORD}
+       SCANSTATION_TOKEN: your-paperless-api-token   # Paperless: your name, top right, My Profile
+       SCANSTATION_PASSWORD: choose-a-password        # for logging in to Scan Station
      volumes:
        - ./scan-station:/data
        - /dev/bus/usb:/dev/bus/usb
@@ -62,9 +62,8 @@ Paperless does the text recognition (OCR). Scan Station sends it the page images
        - "c 189:* rmw"
    ```
 
-2. Set `PAPERLESS_TOKEN` to a Paperless API token (in Paperless: your name, top right, then
-   *My Profile*) and `SCANSTATION_PASSWORD` to a password you choose, as Portainer stack
-   variables or in an `.env` file.
+2. Replace the token and password placeholders. (To keep them out of the compose file, use
+   `${VARIABLES}` with Portainer stack variables or an `.env` file.)
 3. If Paperless has `PAPERLESS_URL` set, it refuses `http://paperless:8000` with
    "400 Bad Request". Add `PAPERLESS_ALLOWED_HOSTS: paperless` to Paperless's own settings.
 4. Open `http://your-server:8765`, log in, and check the scanner shows as ready:

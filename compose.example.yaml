@@ -1,5 +1,4 @@
 # Example: Scan Station beside Paperless-ngx. Copy into your stack and adjust.
-# The password and token come from variables (Portainer stack variables, or an .env file).
 services:
   scan-station:
     image: ghcr.io/benboffie/scan-station:latest
@@ -14,8 +13,10 @@ services:
       SCANSTATION_PAPERLESS_URL: http://paperless:8000
       # Where your browser opens Paperless, for the Open in Paperless links (or set it in Settings).
       # SCANSTATION_PAPERLESS_LINK_URL: https://paperless.example.com
-      SCANSTATION_TOKEN: ${PAPERLESS_TOKEN}
-      SCANSTATION_PASSWORD: ${SCANSTATION_PASSWORD}
+      # Your Paperless API token (in Paperless: your name, top right, My Profile).
+      SCANSTATION_TOKEN: your-paperless-api-token
+      # The password for logging in to Scan Station.
+      SCANSTATION_PASSWORD: choose-a-password
       # Set to 1 when you reach it over HTTPS (a reverse proxy), so the login cookie is HTTPS only.
       SCANSTATION_HTTPS: "0"
     volumes:
