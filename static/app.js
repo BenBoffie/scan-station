@@ -763,6 +763,18 @@ async function loadMeta() {
     }
     allTags = meta.tags;
     renderBulkTags();
+    // Lists this Paperless token may not see: the field is turned off and says why.
+    const names = { correspondents: "correspondents", document_types: "document types", tags: "tags" };
+    const fields = { correspondents: ["correspondent", "b-correspondent"],
+                     document_types: ["document_type", "b-document_type"], tags: ["tagfilter", "b-tagfilter"] };
+    const hidden = meta.unavailable || [];
+    for (const [kind, ids] of Object.entries(fields)) {
+      for (const id of ids) $(id).disabled = hidden.includes(kind);
+    }
+    $("meta-error").textContent = "";
+    $("meta-note").textContent = hidden.length
+      ? `This Paperless token can't see ${hidden.map(k => names[k]).join(", ")}. Set them in Paperless after uploading.`
+      : "";
     shownDocId = undefined;  // refill the form now the lists exist
     render();
   } catch (err) {

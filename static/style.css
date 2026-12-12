@@ -210,6 +210,7 @@ details.info > summary { border: none; background: none; padding: 0; color: var(
 details.info p { margin-top: .3rem; }
 .sheet-foot { border-top: 1px solid var(--line); padding: .75rem 1.25rem; display: flex; flex-direction: column; gap: .4rem; }
 .sheet-foot .error:empty { display: none; }
+#meta-note:empty, #meta-error:empty { display: none; }
 
 /* ---------- login page */
 .login-page { display: grid; place-items: center; min-height: 100%; }

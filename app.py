@@ -1421,6 +1421,25 @@ def token():
     return out.stdout.strip()
 
 
+class PaperlessError(RuntimeError):
+    """Paperless answered with an error. status is its HTTP status: 401 is a bad token, 403 a
+    good token without the permission."""
+    def __init__(self, message, status):
+        super().__init__(message)
+        self.status = status
+
+
+def refused(exc):
+    return isinstance(exc, PaperlessError) and exc.status == 403
+
+
+# What a token needs, as Paperless names the permissions in the ui_settings reply.
+NEED_UPLOAD = "add_document"
+NEED_TASKS = "view_paperlesstask"
+NO_TASKS = ("This Paperless token can't see its tasks (it needs the view permission for tasks), "
+            "so Scan Station can't confirm the document arrived")
+
+
 def paperless(method, path, timeout=120, **kwargs):
     if not CONFIG.get("paperless_url"):
         raise RuntimeError("No Paperless address set. Add it in Settings.")
@@ -1428,7 +1447,7 @@ def paperless(method, path, timeout=120, **kwargs):
     headers = {"Authorization": f"Token {token()}", "Accept": "application/json"}
     resp = requests.request(method, url, headers=headers, timeout=timeout, **kwargs)
     if resp.status_code >= 400:
-        raise RuntimeError(paperless_error(resp))
+        raise PaperlessError(paperless_error(resp), resp.status_code)
     return resp.json()
 
 
@@ -1613,7 +1632,8 @@ def worker():
                     info = task_info(doc["task_id"])
                 except Exception as exc:
                     with lock:
-                        doc["message"] = f"Could not check Paperless: {exc}"
+                        doc["message"] = (f"{NO_TASKS}. The PDF is kept at {doc['pdf']}."
+                                          if refused(exc) else f"Could not check Paperless: {exc}")
                     continue
                 with lock:
                     # Older Paperless reports SUCCESS, newer success.
@@ -1994,14 +2014,18 @@ def button_settings():
 def live_meta(meta):
     """A preset's ids, less any Paperless no longer has (a deleted tag would fail the upload).
     As saved if Paperless can't be asked: the upload then says what's wrong."""
-    try:
-        have = {kind: {x["id"] for x in list_all(f"/api/{kind}/", timeout=10)}
-                for kind in ("correspondents", "document_types", "tags")}
-    except Exception:
-        return meta
-    return {"correspondent": meta["correspondent"] if meta["correspondent"] in have["correspondents"] else None,
-            "document_type": meta["document_type"] if meta["document_type"] in have["document_types"] else None,
-            "tags": [t for t in meta["tags"] if t in have["tags"]]}
+    have = {}
+    for kind in ("correspondents", "document_types", "tags"):
+        try:
+            have[kind] = {x["id"] for x in list_all(f"/api/{kind}/", timeout=10)}
+        except Exception as exc:
+            if not refused(exc):
+                return meta
+            have[kind] = None  # this token can't see the list: keep the preset's ids for it
+    keep = lambda kind, value: value if have[kind] is None or value in have[kind] else None
+    return {"correspondent": keep("correspondents", meta["correspondent"]),
+            "document_type": keep("document_types", meta["document_type"]),
+            "tags": [t for t in meta["tags"] if keep("tags", t) is not None]}
 
 
 def watch_button():
@@ -2754,28 +2778,66 @@ def set_token():
 def test_connection():
     """Check the saved address and token by asking Paperless who we are."""
     try:
-        me = paperless("GET", "/api/ui_settings/")
+        try:
+            me = paperless("GET", "/api/ui_settings/")
+        except PaperlessError as exc:
+            if exc.status != 403:
+                raise
+            return jsonify(limited_token_test())
         user = (me.get("user") or {}).get("username") or "your account"
+        perms = me.get("permissions")
+        if perms is None:  # an older Paperless that doesn't list them
+            return jsonify({"ok": True, "message": f"Connected to Paperless as {user}."})
+        if NEED_UPLOAD not in perms:
+            return jsonify({"ok": False, "message": f"Connected to Paperless as {user}, but this "
+                            "token can't add documents. Give the user the add permission for documents."})
+        if NEED_TASKS not in perms:
+            return jsonify({"ok": True, "message": f"Connected to Paperless as {user}. {NO_TASKS}: "
+                            "uploads will work, but their PDFs stay in the outbox."})
         return jsonify({"ok": True, "message": f"Connected to Paperless as {user}."})
     except requests.RequestException as exc:
         return jsonify({"ok": False, "message": f"Could not reach Paperless: {exc.__class__.__name__}"})
     except RuntimeError as exc:
         text = str(exc)
-        if "401" in text or "403" in text:
+        if isinstance(exc, PaperlessError) and exc.status == 401:
             text = "Paperless refused the token. Check it in your Paperless profile."
         return jsonify({"ok": False, "message": text})
 
 
+def limited_token_test():
+    """The token works but can't read UI settings, so Paperless won't list its permissions.
+    Ask who it is (any logged-in user may) and try the task list."""
+    try:
+        user = paperless("GET", "/api/profile/").get("username") or "your account"
+    except Exception:
+        user = "your account"
+    message = (f"Connected to Paperless as {user}, with limited permissions. Scan Station can't "
+               "check this token can add documents: upload a test page to be sure.")
+    try:
+        paperless("GET", "/api/tasks/?task_id=scan-station-test")
+    except Exception as exc:
+        if refused(exc):
+            message += f" {NO_TASKS}: PDFs will stay in the outbox."
+    return {"ok": True, "message": message}
+
+
 @app.get("/api/paperless/meta")
 def paperless_meta():
+    """The pick lists. A list this token may not see comes back empty and named in unavailable,
+    so an upload-only token still works."""
+    out = {"unavailable": []}
     try:
-        return jsonify({
-            "tags": list_all("/api/tags/"),
-            "correspondents": list_all("/api/correspondents/"),
-            "document_types": list_all("/api/document_types/"),
-        })
+        for kind in ("tags", "correspondents", "document_types"):
+            try:
+                out[kind] = list_all(f"/api/{kind}/")
+            except PaperlessError as exc:
+                if exc.status != 403:
+                    raise
+                out[kind] = []
+                out["unavailable"].append(kind)
     except Exception as exc:
         return jsonify({"error": str(exc)}), 502
+    return jsonify(out)
 
 
 if __name__ == "__main__":

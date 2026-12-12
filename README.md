@@ -237,6 +237,22 @@ by key, so `{"colour": {"saturation": 0.9}}` changes just that value.
 | `copy_folder` | Folder for copies of uploads (Mac and Linux; the container uses `SCANSTATION_COPY_DIR`) |
 | `jpeg_quality` | Compression for colour and grey pages. Black and white is lossless |
 
+## Paperless permissions
+
+The token can belong to a Paperless user with limited permissions. Set them in Paperless under
+Users & Groups.
+
+| Permission | What Scan Station uses it for | Without it |
+|---|---|---|
+| Documents: add | Uploading | Nothing uploads |
+| Tasks: view | Confirming Paperless has the document before deleting the local PDF | Uploads work, but each PDF stays in the outbox and the document stays at "can't confirm" |
+| UI settings: view | Test connection names the user and checks the two permissions above | Test connection can't check them; upload a test page instead |
+| Tags, correspondents, document types: view | The pick lists | That field is turned off; set it in Paperless later |
+
+Paperless shows a user without staff status only their own tasks, so "Tasks: view" doesn't show
+other people's documents. This was checked against the Paperless-ngx source; older versions of
+Paperless may need more.
+
 ## Other scanners
 
 Pick a scanner under **Settings > Scanner** if you have more than one. Scan Station only uses

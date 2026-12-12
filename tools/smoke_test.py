@@ -31,6 +31,9 @@ class FakePaperless(BaseHTTPRequestHandler):
     """Just enough of the Paperless API, answering in the newer (lowercase) task format."""
     uploads = []
     refuse = 0   # refuse this many uploads, as a Paperless that's down would
+    forbid = set()  # paths answered 403, as for a token without that permission
+    perms = ["add_document", "view_paperlesstask", "view_uisettings", "view_tag",
+             "view_correspondent", "view_documenttype"]
 
     def log_message(self, *args):
         pass
@@ -53,8 +56,12 @@ class FakePaperless(BaseHTTPRequestHandler):
         if not self.authorised():
             return
         path = self.path.split("?")[0]
-        if path == "/api/ui_settings/":
-            self.reply({"user": {"username": "smoke"}})
+        if path in FakePaperless.forbid:
+            self.reply({"detail": "You do not have permission to perform this action."}, 403)
+        elif path == "/api/ui_settings/":
+            self.reply({"user": {"username": "smoke"}, "permissions": FakePaperless.perms})
+        elif path == "/api/profile/":
+            self.reply({"username": "smoke"})
         elif path in ("/api/tags/", "/api/correspondents/", "/api/document_types/"):
             self.reply({"count": 1, "next": None, "results": [{"id": 3, "name": "Acme"}]})
         elif path == "/api/tasks/":
@@ -79,6 +86,72 @@ def check(condition, what):
     print(("ok   " if condition else "FAIL ") + what)
     if not condition:
         sys.exit(1)
+
+
+def check_limited_token(app, get, post):
+    """A token with only some Paperless permissions, as for upload-only use."""
+    full = list(FakePaperless.perms)
+    meta = get("/api/paperless/meta")
+    check(meta["unavailable"] == [] and meta["tags"], "all lists load with a full token")
+
+    FakePaperless.forbid = {"/api/tags/", "/api/document_types/"}
+    meta = get("/api/paperless/meta")
+    check(sorted(meta["unavailable"]) == ["document_types", "tags"] and meta["tags"] == []
+          and meta["correspondents"], f"a refused list is named, the rest still load: {meta}")
+    live = app.live_meta({"correspondent": 9, "document_type": 4, "tags": [12]})
+    check(live == {"correspondent": None, "document_type": 4, "tags": [12]},
+          f"a preset keeps the ids it can't check, drops the ones Paperless lacks: {live}")
+    FakePaperless.forbid = set()
+
+    test = lambda: post("/api/settings/test").get_json()
+    FakePaperless.perms = [p for p in full if p != "view_paperlesstask"]
+    r = test()
+    check(r["ok"] and "can't see its tasks" in r["message"], f"test warns without task access: {r}")
+    FakePaperless.perms = [p for p in full if p != "add_document"]
+    r = test()
+    check(not r["ok"] and "can't add documents" in r["message"], f"test fails without upload: {r}")
+    FakePaperless.perms = full
+
+    FakePaperless.forbid = {"/api/ui_settings/"}
+    r = test()
+    check(r["ok"] and "limited permissions" in r["message"] and "smoke" in r["message"]
+          and "tasks" not in r["message"], f"test passes for a token that can't read UI settings: {r}")
+    FakePaperless.forbid = {"/api/ui_settings/", "/api/tasks/"}
+    r = test()
+    check(r["ok"] and "can't see its tasks" in r["message"], f"and says when it can't see tasks: {r}")
+
+    if os.environ.get("SCANSTATION_TOKEN") == TOKEN:
+        FakePaperless.forbid = set()
+        os.environ["SCANSTATION_TOKEN"] = "wrong"
+        r = test()
+        os.environ["SCANSTATION_TOKEN"] = TOKEN
+        check(not r["ok"] and "refused the token" in r["message"], f"a bad token is still called bad: {r}")
+
+    # An upload whose task the token can't see: kept, and says why, until it can.
+    FakePaperless.forbid = {"/api/tasks/"}
+    pdf = Path(tempfile.mkdtemp(prefix="scan-station-outbox-")) / "kept.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    doc = {"id": "limitedtoken", "status": "processing", "task_id": "t1", "pdf": str(pdf),
+           "uploaded_at": time.time(), "message": "", "pages": [],
+           "meta": {"title": "", "created": None, "correspondent": None, "document_type": None, "tags": []}}
+    with app.lock:
+        app.state["docs"].append(doc)
+    app.start_worker()
+    for _ in range(40):
+        if "can't see its tasks" in doc["message"]:
+            break
+        time.sleep(0.25)
+    check(doc["status"] == "processing" and "can't see its tasks" in doc["message"] and pdf.exists(),
+          f"a task the token can't see keeps the PDF and says why: {doc['message']}")
+    FakePaperless.forbid = set()
+    for _ in range(40):
+        if doc["status"] == "done":
+            break
+        time.sleep(0.25)
+    check(doc["status"] == "done" and not pdf.exists(), "and finishes once the task can be seen")
+    with app.lock:
+        app.state["docs"].remove(doc)
+        app.save_state()
 
 
 def main():
@@ -542,6 +615,7 @@ def main():
     check(post("/api/settings", {"values": {"scanner_button.enabled": False}}).status_code == 200,
           "scanner button switched off")
 
+    check_limited_token(app, get, post)
     server.shutdown()
     print("PASS")
 
