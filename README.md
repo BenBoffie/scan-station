@@ -269,7 +269,7 @@ This is how current versions of Paperless-ngx work. Older ones may differ.
 Pick a scanner under **Settings > Scanner** if you have more than one. Scan Station only uses
 options the scanner reports (`scanimage -A`) and only offers the sides it supports.
 
-- **Pages upside down or sideways:** change **Rotate pages on arrival** in Settings.
+- **Pages upside down or sideways:** change **Turn every page** in Settings.
 - **Colours off:** adjust colour strength and brightness, or `colour.gamma` and `colour.gain`
   in the settings file.
 - **Grey strip past the paper:** set `background.grey` to match your scanner's background.

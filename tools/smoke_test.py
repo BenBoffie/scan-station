@@ -143,6 +143,15 @@ def check_limited_token(app, get, post):
         time.sleep(0.25)
     check(doc["status"] == "processing" and "PaperlessTask: View" in doc["message"] and pdf.exists(),
           f"a task the token can't see keeps the PDF and says why: {doc['message']}")
+    seen = next(d for d in app.public_state()["docs"] if d["id"] == "limitedtoken")
+    check(seen.get("unconfirmed") and seen["pdf"] == str(pdf), "the page is told, so it can offer to remove it")
+    twin = {**doc, "id": "takenoff", "pdf": str(pdf.with_name("takenoff.pdf"))}
+    Path(twin["pdf"]).write_bytes(b"%PDF-1.4")
+    with app.lock:
+        app.state["docs"].append(twin)
+    r = app.app.test_client().post("/api/docs/takenoff/discard", base_url=f"http://127.0.0.1:{app.CONFIG['port']}")
+    check(r.status_code == 200 and all(d["id"] != "takenoff" for d in app.state["docs"])
+          and Path(twin["pdf"]).exists(), "taken off the list, its PDF is kept")
     FakePaperless.forbid = set()
     for _ in range(40):
         if doc["status"] == "done":
@@ -256,6 +265,71 @@ def check_review_fixes(app, get, post, paperless_port):
     check(len(draft["pages"]) == before + 2 and "Page 3" in app.scan_status["error"],
           f"pages before a failure are kept: {len(calls)} read, {app.scan_status}")
     check(draft["status"] == "draft", "a failed document with new pages is a draft again")
+
+    def scan_failing_at(page_number, path, body):
+        """Run a scan where one page fails half made, as a full disk would do it."""
+        real, calls = app.make_derivatives, []
+
+        def failing(*args):
+            calls.append(1)
+            if len(calls) == page_number:
+                raise OSError("No space left on device")
+            return real(*args)
+        app.make_derivatives = failing
+        folders = set(app.DRAFT.iterdir())
+        os.environ["FAKE_KINDS"] = "text,text"
+        try:
+            r = post(path, body)
+            check(r.status_code == 200, "scan started")
+            for _ in range(240):
+                if not app.scan_status["running"]:
+                    break
+                time.sleep(0.25)
+        finally:
+            app.make_derivatives = real
+            os.environ["FAKE_KINDS"] = kinds
+        check(set(app.DRAFT.iterdir()) == folders, "no half-made page left behind")
+        return app.scan_status["error"]
+
+    scan = {"source": "ADF Duplex", "mode": "Gray", "resolution": 150, "paper": "A4", "split": 0}
+    count = len(app.state["docs"])
+    for _ in range(2):  # a new scan opens an empty document first, and the next scan uses it
+        error = scan_failing_at(1, "/api/scan", {**scan, "into": "new"})
+    check("Page 1" in error and len(app.state["docs"]) == count + 1 and not app.current_doc()["pages"],
+          f"when page 1 fails, one empty document is left and used again: {error}")
+    back = next(p for p in draft["pages"] if p["side"] == "back")
+    for n in (1, 2):
+        pages = [dict(p) for p in draft["pages"]]
+        error = scan_failing_at(n, f"/api/pages/{back['id']}/rescan", scan)
+        check(draft["pages"] == pages and (app.page_dir(back["id"]) / "original.png").exists() and error,
+              f"a rescan that fails at side {n} leaves the old page: {error}")
+
+    # Details: only what is sent changes, so two devices don't undo each other.
+    post(f"/api/docs/{draft['id']}/meta", {"title": "One", "created": "2026-12-01", "tags": [2]})
+    post(f"/api/docs/{draft['id']}/meta", {"title": "Two"})
+    check(draft["meta"]["title"] == "Two" and draft["meta"]["created"] == "2026-12-01"
+          and draft["meta"]["tags"] == [2], "changing the title leaves the date and tags alone")
+
+    # A slow Paperless may have the document, so "Not uploaded" would be wrong.
+    real = app.requests.request
+
+    def slow(*args, **kwargs):
+        raise app.requests.ReadTimeout()
+    app.requests.request = slow
+    try:
+        app.paperless("POST", "/api/documents/post_document/")
+        check(False, "a slow upload raises")
+    except app.NoAnswer as exc:
+        check("may have the document already" in str(exc), f"a slow upload says so: {exc}")
+    finally:
+        app.requests.request = real
+
+    # A scanner with source names this app doesn't know: one page, and never a feeder scan.
+    odd = {"source": {"values": ["Tray X"], "bool": False, "active": True}}
+    args, _ = app.scanners.build_args("scanimage", "d", odd, {**scan, "source": "Flatbed"}, 210, 297, "p%d", {})
+    check(args and "--batch-count=1" in args and "--source" not in args, "unknown source names: one page only")
+    args, why = app.scanners.build_args("scanimage", "d", odd, scan, 210, 297, "p%d", {})
+    check(args is None and "can't scan both sides" in why, "and a feeder scan is refused")
 
 
 def main():

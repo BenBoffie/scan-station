@@ -386,7 +386,10 @@ function renderDetails(doc) {
     : "";
   $("send").disabled = n === 0 || (state.scan.running && doc.id === state.scan.target);
   $("download").disabled = $("send").disabled;
+  fillForm(doc);
+}
 
+function fillForm(doc) {
   // Fill the form for another document, or when this one was changed on another device. What
   // has been typed here and not saved yet is never overwritten.
   const saved = JSON.stringify(doc.meta), other = shownDocId !== doc.id;
@@ -560,6 +563,7 @@ function addDrag(card, doc) {
   });
   card.addEventListener("dragend", () => {
     card.classList.remove("dragging");
+    dragId = null;  // also when it was let go somewhere else
     document.querySelectorAll(".drop-before,.drop-after").forEach((c) => c.classList.remove("drop-before", "drop-after"));
   });
   card.addEventListener("dragover", (e) => {
@@ -574,6 +578,7 @@ function addDrag(card, doc) {
     e.preventDefault();
     const after = card.classList.contains("drop-after");
     card.classList.remove("drop-before", "drop-after");
+    if (!dragId || dragId === card.dataset.id) return;  // a file, say, or back where it was
     const ids = doc.pages.map((p) => p.id).filter((id) => id !== dragId);
     ids.splice(ids.indexOf(card.dataset.id) + (after ? 1 : 0), 0, dragId);
     dragId = null;
@@ -765,15 +770,20 @@ async function flushMeta() {
   if (!doc || shownDocId !== doc.id || !EDITABLE.has(doc.status)) return;
   const form = JSON.stringify(readMeta());
   if (form === formFilled) return;
-  // Send only what was changed here, over the latest saved details: another device may have
-  // changed the rest since this form was filled.
+  // Send only what was changed here: another device may have changed the rest.
   const meta = JSON.parse(form), was = JSON.parse(formFilled);
   for (const key of Object.keys(meta)) {
-    if (JSON.stringify(meta[key]) === JSON.stringify(was[key])) meta[key] = doc.meta[key];
+    if (JSON.stringify(meta[key]) === JSON.stringify(was[key])) delete meta[key];
   }
   try {
     state = await post(`/api/docs/${doc.id}/meta`, meta);
-    if (shownDocId === doc.id) formFilled = form;  // anything typed since still counts as a change
+    if (shownDocId === doc.id) {
+      formFilled = form;  // anything typed since still counts as a change
+      const now = currentDoc();
+      const saved = now && now.id === doc.id && { ...now.meta, tags: [...now.meta.tags].sort((a, b) => a - b) };
+      // Another device changed something else in the meantime: show that too.
+      if (saved && Object.entries(JSON.parse(form)).some(([k, v]) => JSON.stringify(v) !== JSON.stringify(saved[k]))) fillForm(now);
+    }
     renderQueue();
   } catch (err) {
     showError(err.message);
@@ -996,18 +1006,23 @@ $("v-next").addEventListener("click", () => step(1));
 $("viewer").addEventListener("click", (e) => { if (e.target === $("viewer") && !cropBox) closeViewer(); });
 document.addEventListener("keydown", async (e) => {
   if (viewerIndex < 0 || e.metaKey || e.ctrlKey || e.altKey) return;  // Cmd+R reloads, not rotates
-  const page = currentDoc().pages[viewerIndex];
+  const doc = currentDoc(), page = doc && doc.pages[viewerIndex];
+  if (!page) {  // removed in another window
+    if (e.key === "Escape") closeViewer();
+    return;
+  }
+  const canEdit = EDITABLE.has(doc.status);
   if (cropBox) {
     if (e.key === "Escape") cancelCrop();
     else if (e.key === "Enter") applyCrop();
     return;
   }
   if (e.key === "Escape") closeViewer();
-  else if (e.key.toLowerCase() === "c" && EDITABLE.has(currentDoc().status)) startCrop();
+  else if (e.key.toLowerCase() === "c" && canEdit) startCrop();
   else if (e.key === "ArrowLeft") step(-1);
   else if (e.key === "ArrowRight") step(1);
-  else if (e.key.toLowerCase() === "r") { await rotate(page.id, e.shiftKey ? 270 : 90); showViewer(); }
-  else if (e.key.toLowerCase() === "x") { await setExcluded(page.id, !page.excluded); showViewer(); }
+  else if (e.key.toLowerCase() === "r" && canEdit) { await rotate(page.id, e.shiftKey ? 270 : 90); showViewer(); }
+  else if (e.key.toLowerCase() === "x" && canEdit) { await setExcluded(page.id, !page.excluded); showViewer(); }
 });
 
 // ------------------------------------------------------------ settings
@@ -1162,7 +1177,7 @@ $("s-test").addEventListener("click", async () => {
   try {
     await saveSettings();  // test what is on screen, not what was saved before
     const r = await post("/api/settings/test");
-    $("s-test-result").textContent = r.message;
+    $("s-test-result").textContent = `Settings saved. ${r.message}`;  // so Cancel doesn't surprise
     $("s-test-result").className = "hint " + (r.ok ? "ok" : "bad");
     loadMeta();  // it saved the settings, so the page behind may need to change
   } catch (err) { $("s-test-result").textContent = ""; $("s-error").textContent = err.message; }
@@ -1247,7 +1262,7 @@ function fillScannerChoice(saved) {
   const options = [{ key: "", text: "Automatic" }, ...scanner.devices.map((d) => ({
     key: d.key, text: `${d.description} (${d.backend}${d.tested ? ", tested" : ", untested"})` }))];
   if (saved && !scanner.devices.some((d) => d.key === saved)) {
-    options.push({ key: saved, text: `${saved.split("|")[1]} (not connected)` });
+    options.push({ key: saved, text: `${saved.split("|")[1] || saved} (not connected)` });
   }
   const select = $("s-scanner");
   select.innerHTML = "";

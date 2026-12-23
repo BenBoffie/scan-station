@@ -649,34 +649,38 @@ def ingest(png_path, batch, settings, side):
     page_id = uuid.uuid4().hex
     folder = DRAFT / page_id
     folder.mkdir(parents=True)
-    with Image.open(png_path) as img:
-        img.load()
-        fixed = correct(img, settings["resolution"])
-        fixed, holes = remove_holes(fixed, settings["resolution"])
-        fixed = lift_show_through(fixed)
-        mode = settings["mode"]
-        if mode == "Color" and CONFIG.get("grey_when_colourless", True) and not has_colour(fixed):
-            # Looks the same. Smaller in the PDF, though JPEG already keeps colour cheaply: a clean
-            # test page came out only 3% smaller; colour noise in a real scan costs more.
-            fixed, mode = fixed.convert("L"), "Gray"
-        score = blank_score(fixed)
-    fixed.save(folder / "original.png")
-    png_path.unlink(missing_ok=True)
-    size = make_derivatives(page_id)
-    blank = score < CONFIG["blank_page"]["max_dark_percent"]
-    return {
-        "id": page_id,
-        "batch": batch,
-        "side": side,
-        "mode": mode,
-        "resolution": settings["resolution"],
-        "size": size,
-        "blank_score": round(score, 3),
-        "blank": blank,
-        "holes": holes,
-        "excluded": blank and CONFIG["blank_page"].get("leave_out", True),
-        "rev": 0,
-    }
+    try:
+        with Image.open(png_path) as img:
+            img.load()
+            fixed = correct(img, settings["resolution"])
+            fixed, holes = remove_holes(fixed, settings["resolution"])
+            fixed = lift_show_through(fixed)
+            mode = settings["mode"]
+            if mode == "Color" and CONFIG.get("grey_when_colourless", True) and not has_colour(fixed):
+                # Looks the same. Smaller in the PDF, though JPEG already keeps colour cheaply: a clean
+                # test page came out only 3% smaller; colour noise in a real scan costs more.
+                fixed, mode = fixed.convert("L"), "Gray"
+            score = blank_score(fixed)
+        fixed.save(folder / "original.png")
+        png_path.unlink(missing_ok=True)
+        size = make_derivatives(page_id)
+        blank = score < CONFIG["blank_page"]["max_dark_percent"]
+        return {
+            "id": page_id,
+            "batch": batch,
+            "side": side,
+            "mode": mode,
+            "resolution": settings["resolution"],
+            "size": size,
+            "blank_score": round(score, 3),
+            "blank": blank,
+            "holes": holes,
+            "excluded": blank and CONFIG["blank_page"].get("leave_out", True),
+            "rev": 0,
+        }
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)  # no half-made page left behind
+        raise
 
 
 # ---------------------------------------------------------------- duplicates
@@ -1293,7 +1297,7 @@ def run_scan(settings, found=None):
             state["batches"] += 1
             batch = state["batches"]
         duplex = settings["source"] == "ADF Duplex"
-        pages = []
+        pages, cut_short = [], False
         for i, f in enumerate(good):  # slow part, outside the lock so the page stays live
             scan_status["message"] = f"Processing page {i + 1} of {len(good)}"
             side = ("front" if i % 2 == 0 else "back") if duplex else "front"
@@ -1302,6 +1306,7 @@ def run_scan(settings, found=None):
             except Exception as exc:  # a full disk, say: keep the pages already done
                 problem = (f"Page {i + 1} of {len(good)} couldn't be processed ({exc}), so it and any "
                            "pages after it are missing. Scan them again.")
+                cut_short = True
                 break
             if settings["split"] == -2 and settings["into"] == "new" and not settings.get("replace"):
                 scan_status["message"] = f"Looking for barcodes on page {i + 1} of {len(good)}"
@@ -1312,7 +1317,13 @@ def run_scan(settings, found=None):
         if settings.get("replace") and pages:
             # Duplex gives both sides of the sheet: keep the side that is being replaced.
             old_side = settings.get("replace_side", "front")
-            use = next((p for p in pages if p["side"] == old_side), pages[0])
+            use = next((p for p in pages if p["side"] == old_side), None)
+            if use is None and cut_short:  # only the other side made it: keep the page as it was
+                for p in pages:
+                    shutil.rmtree(DRAFT / p["id"], ignore_errors=True)
+                scan_status.update(error=f"{problem} The old page is still here.", message="")
+                return
+            use = use or pages[0]
             with lock:
                 doc = replace_page(settings["replace"], use)
                 save_state()
@@ -1465,6 +1476,10 @@ def token():
     return out.stdout.strip()
 
 
+class NoAnswer(RuntimeError):
+    """Paperless took too long, so an upload may or may not have arrived."""
+
+
 class PaperlessError(RuntimeError):
     """Paperless answered with an error. status is its HTTP status: 401 is a bad token, 403 a
     good token without the permission."""
@@ -1494,8 +1509,8 @@ def paperless(method, path, timeout=120, **kwargs):
         resp = requests.request(method, url, headers=headers, timeout=timeout, **kwargs)
     except requests.exceptions.SSLError:
         raise RuntimeError(f"There's a problem with the security certificate at {where}") from None
-    except requests.Timeout:
-        raise RuntimeError("Paperless took too long to answer" + (
+    except requests.ReadTimeout:
+        raise NoAnswer("Paperless took too long to answer" + (
             ", so it may have the document already. Check Paperless before you upload it again"
             if method == "POST" else "")) from None
     except requests.RequestException:
@@ -1695,7 +1710,8 @@ def worker():
                         save_state()
                 except Exception as exc:
                     with lock:
-                        doc.update(status="failed", message=f"Not uploaded. {str(exc).rstrip('.')}. "
+                        doc.update(status="failed", message=("" if isinstance(exc, NoAnswer) else "Not uploaded. ")
+                                                            + f"{str(exc).rstrip('.')}. "
                                                             "The pages are still here.")
                         save_state()
                 continue
@@ -2363,6 +2379,7 @@ def select_doc(doc_id):
 def set_meta(doc_id):
     body = request.get_json()
     created = str(body.get("created") or "").strip()
+    # Only what was sent is changed, so two devices can fill in different details at once.
     if created:
         try:
             created = datetime.date.fromisoformat(created).isoformat()  # 20261210 -> 2026-12-10
@@ -2371,13 +2388,14 @@ def set_meta(doc_id):
     with lock:
         doc = find_doc(doc_id)
         editable(doc)
-        doc["meta"] = {
+        sent = {
             "title": str(body.get("title") or "")[:200],
             "created": created,
             "correspondent": int(body["correspondent"]) if body.get("correspondent") else None,
             "document_type": int(body["document_type"]) if body.get("document_type") else None,
             "tags": [int(t) for t in body.get("tags") or []],
         }
+        doc["meta"] = {**EMPTY_META, **doc["meta"], **{k: v for k, v in sent.items() if k in body}}
         return ok()
 
 

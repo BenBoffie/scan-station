@@ -201,7 +201,8 @@ def build_args(scanimage, device, options, settings, width, length, pattern, ext
     source = settings["source"]
     if (options.get("source") or {}).get("values"):
         name = pick_source(options, source)
-        if not name and any(pick_source(options, s) for s in ("ADF Duplex", "ADF Front", "Flatbed")):
+        # Flatbed with source names this app doesn't know: the scanner uses its own choice, one page.
+        if not name and (source != "Flatbed" or sources_offered(options) != ["Flatbed"]):
             return None, ("This scanner can't scan " + {"ADF Duplex": "both sides from the feeder",
                           "ADF Front": "from a feeder", "Flatbed": "from a flatbed"}[source]
                           + ". Pick another option under Sides.")
