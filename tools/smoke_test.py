@@ -60,8 +60,6 @@ class FakePaperless(BaseHTTPRequestHandler):
             self.reply({"detail": "You do not have permission to perform this action."}, 403)
         elif path == "/api/ui_settings/":
             self.reply({"user": {"username": "smoke"}, "permissions": FakePaperless.perms})
-        elif path == "/api/profile/":
-            self.reply({"username": "smoke"})
         elif path in ("/api/tags/", "/api/correspondents/", "/api/document_types/"):
             self.reply({"count": 1, "next": None, "results": [{"id": 3, "name": "Acme"}]})
         elif path == "/api/tasks/":
@@ -114,7 +112,7 @@ def check_limited_token(app, get, post):
 
     FakePaperless.forbid = {"/api/ui_settings/"}
     r = test()
-    check(r["ok"] and "limited permissions" in r["message"] and "smoke" in r["message"]
+    check(r["ok"] and "limited permissions" in r["message"]
           and "tasks" not in r["message"], f"test passes for a token that can't read UI settings: {r}")
     FakePaperless.forbid = {"/api/ui_settings/", "/api/tasks/"}
     r = test()

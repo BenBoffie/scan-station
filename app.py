@@ -2806,12 +2806,8 @@ def test_connection():
 
 def limited_token_test():
     """The token works but can't read UI settings, so Paperless won't list its permissions.
-    Ask who it is (any logged-in user may) and try the task list."""
-    try:
-        user = paperless("GET", "/api/profile/").get("username") or "your account"
-    except Exception:
-        user = "your account"
-    message = (f"Connected to Paperless as {user}, with limited permissions. Scan Station can't "
+    Nothing else names the user either, so just try the task list."""
+    message = ("Connected to Paperless, with limited permissions. Scan Station can't "
                "check this token can add documents: upload a test page to be sure.")
     try:
         paperless("GET", "/api/tasks/?task_id=scan-station-test")

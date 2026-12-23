@@ -244,12 +244,12 @@ Users & Groups.
 
 | Permission | What Scan Station uses it for | Without it |
 |---|---|---|
-| Documents: add | Uploading | Nothing uploads |
-| Tasks: view | Confirming Paperless has the document before deleting the local PDF | Uploads work, but each PDF stays in the outbox and the document stays at "can't confirm" |
-| UI settings: view | Test connection names the user and checks the two permissions above | Test connection can't check them; upload a test page instead |
-| Tags, correspondents, document types: view | The pick lists | That field is turned off; set it in Paperless later |
+| Document: Add | Uploading | Nothing uploads |
+| PaperlessTask: View | Confirming Paperless has the document before deleting the local PDF | Uploads work, but each PDF stays in the outbox and the document stays at "can't confirm" |
+| UISettings: View | Test connection names the user and checks the two permissions above | Test connection can't check them; upload a test page instead |
+| Tag, Correspondent, DocumentType: View | The pick lists | That field is turned off; set it in Paperless later |
 
-Paperless shows a user without staff status only their own tasks, so "Tasks: view" doesn't show
+Paperless shows a user without staff status only their own tasks, so PaperlessTask: View doesn't show
 other people's documents. This was checked against the Paperless-ngx source; older versions of
 Paperless may need more.
 
