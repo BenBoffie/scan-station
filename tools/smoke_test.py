@@ -30,6 +30,7 @@ def free_port():
 class FakePaperless(BaseHTTPRequestHandler):
     """Just enough of the Paperless API, answering in the newer (lowercase) task format."""
     uploads = []
+    asked = []   # every path asked for
     refuse = 0   # refuse this many uploads, as a Paperless that's down would
     forbid = set()  # paths answered 403, as for a token without that permission
     perms = ["add_document", "view_paperlesstask", "view_uisettings", "view_tag",
@@ -56,6 +57,7 @@ class FakePaperless(BaseHTTPRequestHandler):
         if not self.authorised():
             return
         path = self.path.split("?")[0]
+        FakePaperless.asked.append(path)
         if path in FakePaperless.forbid:
             self.reply({"detail": "You do not have permission to perform this action."}, 403)
         elif path == "/api/ui_settings/":
@@ -150,6 +152,46 @@ def check_limited_token(app, get, post):
     with app.lock:
         app.state["docs"].remove(doc)
         app.save_state()
+
+
+def check_upload_only(app, get, post):
+    """Upload only: the Paperless lists are never asked for, and saved choices never sent."""
+    lists = {"/api/tags/", "/api/correspondents/", "/api/document_types/"}
+    meta = {"title": "Only this", "created": "2026-12-23", "correspondent": 3, "document_type": 3, "tags": [3]}
+    page = next(p for d in app.state["docs"] for p in d["pages"] if (app.page_dir(p["id"]) / "original.png").exists())
+
+    def send():
+        before = len(FakePaperless.uploads)
+        app.upload({"id": "uploadonly", "pages": [{**page, "excluded": False}], "meta": dict(meta)})
+        app.forget_sent("uploadonly")
+        check(len(FakePaperless.uploads) == before + 1, "one upload sent")
+        return FakePaperless.uploads[-1]
+
+    body = send()
+    check(all(b'name="%s"' % k in body for k in (b"correspondent", b"document_type", b"tags")),
+          "with it off, the choices are sent")
+    check(post("/api/settings", {"values": {"upload_only": True}}).get_json()["values"]["upload_only"],
+          "upload only turned on")
+    FakePaperless.asked.clear()
+    r = get("/api/paperless/meta")
+    check(r["upload_only"] and not (r["tags"] or r["correspondents"] or r["document_types"]), "no lists in upload only")
+    saved = {k: meta[k] for k in ("correspondent", "document_type", "tags")}
+    check(app.live_meta(saved) == saved, "a preset's choices are kept")
+    body = send()
+    check(not any(b'name="%s"' % k in body for k in (b"correspondent", b"document_type", b"tags"))
+          and b"Only this" in body and b"2026-12-23" in body, "only title and date are sent")
+    check(not lists & set(FakePaperless.asked), "Paperless wasn't asked for its lists")
+
+    os.environ["SCANSTATION_UPLOAD_ONLY"] = "false"
+    app.reload_config()
+    r = post("/api/settings", {"values": {"upload_only": True}}).get_json()
+    check(r["upload_only_from_env"] and not r["values"]["upload_only"], "the environment variable wins over Settings")
+    os.environ["SCANSTATION_UPLOAD_ONLY"] = "true"
+    app.reload_config()
+    check(get("/api/settings")["values"]["upload_only"], "SCANSTATION_UPLOAD_ONLY=true turns it on")
+    del os.environ["SCANSTATION_UPLOAD_ONLY"]
+    post("/api/settings", {"values": {"upload_only": False}})
+    check(not get("/api/paperless/meta")["upload_only"], "and off again")
 
 
 def main():
@@ -614,6 +656,7 @@ def main():
           "scanner button switched off")
 
     check_limited_token(app, get, post)
+    check_upload_only(app, get, post)
     server.shutdown()
     print("PASS")
 

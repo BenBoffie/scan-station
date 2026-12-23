@@ -84,6 +84,7 @@ Paperless does the text recognition (OCR). Scan Station sends it the page images
 | `SCANSTATION_PAPERLESS_LINK_URL` | The address your browser opens Paperless at, for **Open in Paperless** |
 | `SCANSTATION_HTTPS` | `1` if you reach it over HTTPS, so the login cookie is HTTPS only |
 | `SCANSTATION_NO_LOGIN` | `1` turns the login off. Only behind a reverse proxy that asks for one |
+| `SCANSTATION_UPLOAD_ONLY` | `true` or `false` sets [Upload only](#upload-only) and locks it in Settings |
 | `SCANSTATION_COPY_DIR` | A mounted folder to keep a copy of every uploaded PDF |
 
 You can leave the URL and token out and enter them in Settings instead. The token is then kept
@@ -234,6 +235,7 @@ by key, so `{"colour": {"saturation": 0.9}}` changes just that value.
 | `barcode_split.string` | Separator barcode text. `PATCHT`, as in Paperless |
 | `scanner_button` | `enabled`, and the `preset` it uses |
 | `duplicate_warning` | Asks before uploading a likely duplicate. On |
+| `upload_only` | Hides correspondent, document type and tags. Off. See [Upload only](#upload-only) |
 | `copy_folder` | Folder for copies of uploads (Mac and Linux; the container uses `SCANSTATION_COPY_DIR`) |
 | `jpeg_quality` | Compression for colour and grey pages. Black and white is lossless |
 
@@ -247,7 +249,17 @@ Users & Groups.
 | Document: Add | Uploading | Nothing uploads |
 | PaperlessTask: View | Confirming Paperless has the document before deleting the local PDF | Uploads work, but each PDF stays in the outbox and the document stays at "can't confirm" |
 | UISettings: View | Test connection names the user and checks the two permissions above | Test connection can't check them; upload a test page instead |
-| Tag, Correspondent, DocumentType: View | The pick lists | That field is turned off; set it in Paperless later |
+| Tag, Correspondent, DocumentType: View | The pick lists | That field is hidden; set it in Paperless later |
+
+### Upload only
+
+If you sort documents in Paperless, turn on **Upload only** in Settings, Paperless. Scan Station
+then hides correspondent, document type and tags, never asks Paperless for them, and doesn't send
+any that a preset or an earlier draft has saved. Title and date stay. The token's user needs only
+Document: Add and PaperlessTask: View. The local PDF is still kept until Paperless confirms it
+has the document.
+
+### Whose tasks it sees
 
 Paperless shows a user without staff status only their own tasks, so PaperlessTask: View doesn't show
 other people's documents. This was checked against the Paperless-ngx source; older versions of

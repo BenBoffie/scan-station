@@ -44,6 +44,7 @@
   },
   "grey_when_colourless": true,
   "duplicate_warning": true,
+  "upload_only": false,
   "scanner_button": {
     "enabled": false,
     "preset": "default"

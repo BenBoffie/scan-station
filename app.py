@@ -85,6 +85,12 @@ def base_config():
     return config
 
 
+def upload_only_env():
+    """SCANSTATION_UPLOAD_ONLY as True or False, or None when it isn't set."""
+    value = os.environ.get("SCANSTATION_UPLOAD_ONLY", "").strip().lower()
+    return value in ("1", "true", "yes", "on") if value else None
+
+
 def load_config():
     """Built-in config.json, the scanner's profile, then DATA/config.json on top.
 
@@ -92,7 +98,10 @@ def load_config():
     (colour, blank_page, ...) is merged key by key, so an override can change one value.
     """
     user = DATA / "config.json"
-    return merge(base_config(), json.loads(user.read_text()) if user.exists() else {})
+    config = merge(base_config(), json.loads(user.read_text()) if user.exists() else {})
+    if upload_only_env() is not None:
+        config["upload_only"] = upload_only_env()  # the compose file wins over a saved choice
+    return config
 
 
 CONFIG = load_config()
@@ -1550,11 +1559,12 @@ def upload(doc):
         data.append(("title", title))
     if meta.get("created"):  # a date only, so no time zone can move it to another day
         data.append(("created", meta["created"]))
-    for key in ("correspondent", "document_type"):
-        if meta.get(key):
-            data.append((key, str(int(meta[key]))))
-    for tag in meta.get("tags") or []:
-        data.append(("tags", str(int(tag))))
+    if not CONFIG.get("upload_only"):  # their fields are hidden, so nothing unseen is sent
+        for key in ("correspondent", "document_type"):
+            if meta.get(key):
+                data.append((key, str(int(meta[key]))))
+        for tag in meta.get("tags") or []:
+            data.append(("tags", str(int(tag))))
     try:
         task_id = paperless(
             "POST", "/api/documents/post_document/", data=data,
@@ -2014,6 +2024,8 @@ def button_settings():
 def live_meta(meta):
     """A preset's ids, less any Paperless no longer has (a deleted tag would fail the upload).
     As saved if Paperless can't be asked: the upload then says what's wrong."""
+    if CONFIG.get("upload_only"):
+        return meta  # kept with the document but not sent, so there's nothing to check
     have = {}
     for kind in ("correspondents", "document_types", "tags"):
         try:
@@ -2616,6 +2628,7 @@ SETTINGS = {
     "punch_holes.remove": ("bool", None),
     "blank_page.leave_out": ("bool", None),
     "duplicate_warning": ("bool", None),
+    "upload_only": ("bool", None),
     "blank_page.max_dark_percent": ("number", (0.0, 1.0)),
     "jpeg_quality": ("number", (40, 95)),
     "copy_folder": ("folder", None),
@@ -2661,6 +2674,7 @@ def get_settings():
                     "token_problem": token_problem(),
                     "paperless_url_from_env": bool(os.environ.get("SCANSTATION_PAPERLESS_URL")),
                     "link_url_from_env": bool(os.environ.get("SCANSTATION_PAPERLESS_LINK_URL")),
+                    "upload_only_from_env": upload_only_env() is not None,
                     "copy_dir_from_env": os.environ.get("SCANSTATION_COPY_DIR", ""),
                     "server": SERVER, "login": LOGIN, "version": VERSION})
 
@@ -2675,6 +2689,8 @@ def set_settings():
         if path not in SETTINGS:
             abort(400, f"Unknown setting {path}")
         kind, limits = SETTINGS[path]
+        if path == "upload_only" and upload_only_env() is not None:
+            continue  # set by the compose file
         if kind == "url":
             value = str(value).strip().rstrip("/")
             if os.environ.get("SCANSTATION_PAPERLESS_URL"):
@@ -2820,8 +2836,11 @@ def limited_token_test():
 @app.get("/api/paperless/meta")
 def paperless_meta():
     """The pick lists. A list this token may not see comes back empty and named in unavailable,
-    so an upload-only token still works."""
-    out = {"unavailable": []}
+    so a limited token still works. Upload only doesn't ask Paperless for them at all."""
+    if CONFIG.get("upload_only"):
+        return jsonify({"upload_only": True, "unavailable": [],
+                        "tags": [], "correspondents": [], "document_types": []})
+    out = {"upload_only": False, "unavailable": []}
     try:
         for kind in ("tags", "correspondents", "document_types"):
             try:

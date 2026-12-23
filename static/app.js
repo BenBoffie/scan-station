@@ -269,7 +269,7 @@ function renderPresets() {
 function presetSummary(p) {
   const parts = [sourceLabel(p.source), ({ Color: "colour", Gray: "greyscale", Lineart: "black and white" })[p.mode],
                  `${p.resolution} dpi`, p.paper];
-  const tags = p.meta.tags.length ? plural(p.meta.tags.length, "tag") : "";
+  const tags = p.meta.tags.length && !uploadOnly ? plural(p.meta.tags.length, "tag") : "";
   const who = [...$("correspondent").options].find((o) => o.value === String(p.meta.correspondent));
   const type = [...$("document_type").options].find((o) => o.value === String(p.meta.document_type));
   return [...parts, who && who.textContent, type && type.textContent, tags].filter(Boolean).join(", ");
@@ -709,12 +709,19 @@ $("discard").addEventListener("click", async () => {
 
 // ------------------------------------------------------------ details (saved as you type)
 
+// A choice missing from its list (hidden, or not loaded) is kept, not cleared.
+function chosen(key) {
+  const doc = currentDoc(), saved = doc && doc.meta[key];
+  const listed = [...$(key).options].some((o) => o.value === String(saved));
+  return $(key).value || (saved && !listed ? saved : null);
+}
+
 function readMeta() {
   return {
     title: $("title").value,
     created: $("created").value,
-    correspondent: $("correspondent").value || null,
-    document_type: $("document_type").value || null,
+    correspondent: chosen("correspondent"),
+    document_type: chosen("document_type"),
     tags: [...document.querySelectorAll(".tag[aria-pressed=true]")].map((b) => Number(b.dataset.id))
       .concat(hiddenSelectedTags()),
   };
@@ -752,29 +759,41 @@ $("created").addEventListener("change", flushMeta);
 $("correspondent").addEventListener("change", flushMeta);
 $("document_type").addEventListener("change", flushMeta);
 
+// The Paperless fields, each with its label and list on the document and bulk panels.
+const LIST_FIELDS = {
+  correspondents: { name: "correspondents", ids: ["correspondent", "b-correspondent"] },
+  document_types: { name: "document types", ids: ["document_type", "b-document_type"] },
+  tags: { name: "tags", ids: ["tagfilter", "b-tagfilter"] },
+};
+let uploadOnly = false;
+let unseenLists = [];  // lists this Paperless token may not see
+
+function showListFields() {
+  for (const [kind, field] of Object.entries(LIST_FIELDS)) {
+    const hide = uploadOnly || unseenLists.includes(kind);
+    for (const id of field.ids) $(id).closest("label").hidden = hide;
+    if (kind === "tags") {
+      $("tags").hidden = $("b-tags").hidden = hide;
+      if (hide) bulkTags.clear();  // nothing out of sight may be applied
+    }
+  }
+}
+
 async function loadMeta() {
   try {
     const meta = await api("/api/paperless/meta");
     for (const [key, items] of [["correspondent", meta.correspondents], ["document_type", meta.document_types]]) {
-      for (const it of items) {
-        $(key).append(el("option", { value: it.id, textContent: it.name }));
-        $(`b-${key}`).append(el("option", { value: it.id, textContent: it.name }));
+      for (const id of [key, `b-${key}`]) {
+        $(id).length = 1;  // keep None or Keep as is: this runs again after Settings
+        for (const it of items) $(id).append(el("option", { value: it.id, textContent: it.name }));
       }
     }
     allTags = meta.tags;
+    uploadOnly = !!meta.upload_only;
+    unseenLists = meta.unavailable || [];
+    showListFields();
     renderBulkTags();
-    // Lists this Paperless token may not see: the field is turned off and says why.
-    const names = { correspondents: "correspondents", document_types: "document types", tags: "tags" };
-    const fields = { correspondents: ["correspondent", "b-correspondent"],
-                     document_types: ["document_type", "b-document_type"], tags: ["tagfilter", "b-tagfilter"] };
-    const hidden = meta.unavailable || [];
-    for (const [kind, ids] of Object.entries(fields)) {
-      for (const id of ids) $(id).disabled = hidden.includes(kind);
-    }
     $("meta-error").textContent = "";
-    $("meta-note").textContent = hidden.length
-      ? `This Paperless token can't see ${hidden.map(k => names[k]).join(", ")}. Set them in Paperless after uploading.`
-      : "";
     shownDocId = undefined;  // refill the form now the lists exist
     render();
   } catch (err) {
@@ -961,7 +980,7 @@ document.addEventListener("keydown", async (e) => {
 // ------------------------------------------------------------ settings
 
 const SETTING_IDS = ["paperless_url", "paperless_link_url", "scanner", "rotate_degrees", "deskew", "double_feed_detection", "colour.correction",
-  "colour.saturation", "colour.brightness", "grey_when_colourless", "show_through.remove", "punch_holes.remove", "blank_page.leave_out", "duplicate_warning", "blank_page.max_dark_percent", "jpeg_quality", "copy_folder",
+  "colour.saturation", "colour.brightness", "grey_when_colourless", "show_through.remove", "punch_holes.remove", "blank_page.leave_out", "duplicate_warning", "upload_only", "blank_page.max_dark_percent", "jpeg_quality", "copy_folder",
   "scanner_button.enabled", "scanner_button.preset"];
 const sField = (key) => document.getElementById(`s-${key}`);
 const PERCENT = "blank_page.max_dark_percent";
@@ -994,6 +1013,12 @@ function fillSettings(s) {
   $("s-link-row").hidden = !(s.server || s.values.paperless_link_url);
   $("s-paperless_link_url").readOnly = !!s.link_url_from_env;
   if (s.link_url_from_env) $("s-link-note").textContent = "Set in the compose file.";
+  sField("upload_only").disabled = !!s.upload_only_from_env;
+  const unseen = unseenLists.map((k) => LIST_FIELDS[k].name);
+  $("s-upload-only-note").textContent = s.upload_only_from_env ? "Set in the compose file."
+    : unseen.length === 3 ? "This token can't see any of these, so they're already hidden. Turning on Upload only suits it."
+    : unseen.length ? `This token can't see ${unseen.join(" or ")}, so that's hidden already.` : "";
+  $("s-upload-only-note").hidden = !$("s-upload-only-note").textContent;
   $("s-token").readOnly = !!s.token_from_env;
   $("s-token").placeholder = s.token_from_env ? "Set in the compose file" : "Paste a token to replace the saved one";
   $("s-store-note").textContent = s.token_from_env ? ""
@@ -1106,11 +1131,12 @@ $("s-test").addEventListener("click", async () => {
     const r = await post("/api/settings/test");
     $("s-test-result").textContent = r.message;
     $("s-test-result").className = "hint " + (r.ok ? "ok" : "bad");
+    loadMeta();  // it saved the settings, so the page behind may need to change
   } catch (err) { $("s-test-result").textContent = ""; $("s-error").textContent = err.message; }
 });
 $("s-reset").addEventListener("click", async () => {
   if (!confirm("Put every setting back to the built-in default? The Paperless address and token stay.")) return;
-  try { fillSettings(await post("/api/settings/reset")); } catch (err) { $("s-error").textContent = err.message; }
+  try { fillSettings(await post("/api/settings/reset")); loadMeta(); } catch (err) { $("s-error").textContent = err.message; }
 });
 
 // ------------------------------------------------------------ start

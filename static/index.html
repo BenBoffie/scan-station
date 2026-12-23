@@ -123,7 +123,6 @@
         <label>Document type <select id="document_type"><option value="">None</option></select></label>
         <label>Tags <input id="tagfilter" type="search" placeholder="Filter tags"></label>
         <div id="tags" class="tags"></div>
-        <p id="meta-note" class="hint"></p>
         <div id="meta-error" class="error"></div>
         <button id="send" class="primary" disabled>Upload this document</button>
       </div>
@@ -210,6 +209,9 @@
           <span id="s-store-note"></span></p>
           <div class="row"><button type="button" id="s-test">Test connection</button>
             <span id="s-test-result" class="hint" aria-live="polite"></span></div>
+          <label class="check"><input id="s-upload_only" type="checkbox"> Upload only
+            <span class="hint">Hides correspondent, document type and tags, and doesn't send them. Set them in Paperless instead.</span></label>
+          <p id="s-upload-only-note" class="hint" hidden></p>
         </fieldset>
 
         <fieldset id="s-sec-scanner" hidden>
