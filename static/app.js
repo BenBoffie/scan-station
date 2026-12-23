@@ -7,6 +7,8 @@ let polling = null;
 let viewerIndex = -1;
 let shownDocId = undefined;   // which document the details form is showing
 let metaTimer = null;
+let formFrom = "";            // the saved details the form was filled from
+let formFilled = "";          // the form as filled, to tell what has been typed since
 const selected = new Set();   // document ids ticked in the list
 const bulkTags = new Set();
 
@@ -14,10 +16,10 @@ const STATUS = {
   draft: ["Not uploaded", ""],
   queued: ["Waiting to upload", "busy"],
   uploading: ["Uploading", "busy"],
-  processing: ["Paperless is processing", "busy"],
+  processing: ["Paperless is adding it", "busy"],
   done: ["In Paperless", "done"],
   failed: ["Upload failed", "bad"],
-  rejected: ["Paperless rejected it", "bad"],
+  rejected: ["Paperless couldn't add it", "bad"],
 };
 const EDITABLE = new Set(["draft", "failed"]);
 let scannerReady = false;  // scanning is offered only once a scanner has been found
@@ -33,13 +35,13 @@ async function api(path, options = {}) {
     headers: form ? {} : { "Content-Type": "application/json" },
     ...options,
     body: options.body ? (form ? options.body : JSON.stringify(options.body)) : undefined,
-  });
+  }).catch(() => { throw new Error("Can't reach Scan Station. Check it's still running, then try again."); });
   if (resp.status === 401) {  // server mode: the login has expired
     location.href = "/login";
     return new Promise(() => {});
   }
   const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status})`);
+  if (!resp.ok) throw new Error(data.error || `Something went wrong in Scan Station (${resp.status}). Try again.`);
   return data;
 }
 
@@ -72,7 +74,8 @@ const sourceLabel = (v) => ({ "ADF Duplex": "Both sides", "ADF Front": "Front on
 
 function initSettings() {
   const saved = JSON.parse(localStorage.getItem("scan-settings") || "{}");
-  const d = { ...state.defaults, ...saved };
+  // The options last used in this browser, or the chosen preset's the first time it's opened.
+  const d = { ...state.defaults, ...presetChosen(), ...saved };
   const o = state.options;
   fillSelect($("source"), o.sources, d.source, sourceLabel);
   fillSelect($("mode"), o.modes, d.mode, (v) => ({ Color: "Colour", Gray: "Greyscale", Lineart: "Black and white" })[v]);
@@ -80,7 +83,7 @@ function initSettings() {
   fillSelect($("paper"), o.papers, d.paper);
   fillSelect($("split"), o.splits, d.split ?? 0,
              (v) => (v === 0 ? "Whole load as one document" : v === -1 ? "Split into documents at blank sheets"
-                     : v === -2 ? `Split into documents at barcode sheets (${o.barcode_string})${o.barcodes ? "" : ": needs zbar"}`
+                     : v === -2 ? `Split into documents at barcode sheets (${o.barcode_string})${o.barcodes ? "" : ", needs a program called zbar"}`
                      : v === 1 ? "One document per sheet" : `One document per ${v} sheets`));
   const barcode = [...$("split").options].find((x) => x.value === "-2");
   if (barcode && !o.barcodes) {
@@ -235,19 +238,11 @@ function renderPresets() {
   const box = $("presets");
   box.innerHTML = "";
   if (state.presets && chosenPreset && !presetChosen()) chosenPreset = "";  // it was deleted
-  if (!renderPresets.applied && presetChosen()) {  // on opening, the chosen preset's options
-    renderPresets.applied = true;
-    const p = presetChosen();
-    for (const key of PRESET_KEYS) {
-      if ([...$(key).options].some((o) => o.value === String(p[key]))) $(key).value = p[key];
-    }
-    showOptionsSummary();
-  }
   for (const p of state.presets || []) {
     const chosen = p.id === chosenPreset, edited = chosen && presetEdited(p);
     const wrap = el("span", { className: "preset" + (chosen ? " chosen" : "") + (edited ? " edited" : "") });
     const run = button(edited ? `${p.name} (edited)` : p.name,
-      edited ? `Chosen, with options changed. Saved: ${presetSummary(p)}` : `Use this preset: ${presetSummary(p)}`,
+      edited ? `You've changed some options since choosing this. It was saved with: ${presetSummary(p)}` : `Use this preset: ${presetSummary(p)}`,
       () => (edited ? choosePreset(p) : choosePreset(chosen ? null : p)));
     run.setAttribute("aria-pressed", p.id === chosenPreset);
     const remove = button("✕", `Delete the ${p.name} preset`, async () => {
@@ -310,11 +305,15 @@ $("preset-add").addEventListener("click", () => {
 });
 const closePresetForm = () => { $("preset-form").hidden = true; $("preset-add").hidden = false; $("preset-name").value = ""; };
 $("preset-cancel").addEventListener("click", closePresetForm);
+const NO_DETAILS = { correspondent: null, document_type: null, tags: [] };
 async function savePreset() {
   const name = $("preset-name").value.trim();
   if (!name) { $("preset-name").focus(); return; }
   const doc = currentDoc();
-  const meta = doc && EDITABLE.has(doc.status) ? readMeta() : { correspondent: null, document_type: null, tags: [] };
+  // In Upload only the details are out of sight, so a preset keeps what it had and gains none.
+  const old = (state.presets || []).find((p) => p.name.toLowerCase() === name.toLowerCase());
+  const meta = uploadOnly ? (old && old.meta) || NO_DETAILS
+    : doc && EDITABLE.has(doc.status) ? readMeta() : NO_DETAILS;
   await act(() => post("/api/presets", { name, ...scanSettings(),
     meta: { correspondent: meta.correspondent, document_type: meta.document_type, tags: meta.tags } }));
   if (!lastError) {
@@ -388,14 +387,20 @@ function renderDetails(doc) {
   $("send").disabled = n === 0 || (state.scan.running && doc.id === state.scan.target);
   $("download").disabled = $("send").disabled;
 
-  if (shownDocId !== doc.id) {  // only overwrite the form when switching documents
+  // Fill the form for another document, or when this one was changed on another device. What
+  // has been typed here and not saved yet is never overwritten.
+  const saved = JSON.stringify(doc.meta), other = shownDocId !== doc.id;
+  if (other || (saved !== formFrom && JSON.stringify(readMeta()) === formFilled)) {
     shownDocId = doc.id;
-    $("title").value = doc.meta.title || "";
-    $("created").value = doc.meta.created || "";
-    $("correspondent").value = doc.meta.correspondent || "";
-    $("document_type").value = doc.meta.document_type || "";
-    $("tagfilter").value = "";
+    const fill = (id, value) => { if ($(id).value !== String(value)) $(id).value = value; };
+    fill("title", doc.meta.title || "");
+    fill("created", doc.meta.created || "");
+    fill("correspondent", doc.meta.correspondent || "");
+    fill("document_type", doc.meta.document_type || "");
+    if (other) $("tagfilter").value = "";
     renderTags();
+    formFrom = saved;
+    formFilled = JSON.stringify(readMeta());
   }
 }
 
@@ -406,8 +411,20 @@ function renderPages(doc) {
   $("empty").hidden = !!(doc && (doc.pages.length || !editable));
   $("sent").hidden = !doc || editable;
   if (doc && !editable) {
-    $("sent").textContent = `Document ${doc.number}: ${STATUS[doc.status][0].toLowerCase()}. ` +
-      "Pages leave this Mac once Paperless has the upload.";
+    $("sent").textContent = {
+      queued: `Document ${doc.number} is waiting to upload.`,
+      uploading: `Document ${doc.number} is uploading.`,
+      processing: `Document ${doc.number} has been uploaded. Scan Station keeps the PDF until Paperless says it has it.`,
+      done: `Document ${doc.number} is in Paperless, so its pages are no longer kept here.`,
+      rejected: `Paperless couldn't add document ${doc.number}. The reason is in its details.`,
+    }[doc.status];
+    // Nothing more will happen to these by itself, so let them be cleared away. The PDF stays.
+    if (doc.status === "rejected" || doc.unconfirmed) {
+      $("sent").append(el("p", {}, button("Remove from the list", "Takes it off the list. The PDF is kept", async () => {
+        if (!confirm(`Take document ${doc.number} off the list? Its PDF is kept at ${doc.pdf}.`)) return;
+        await act(() => post(`/api/docs/${doc.id}/discard`));
+      })));
+    }
   }
   if (!editable) return;
 
@@ -517,7 +534,7 @@ $("b-discard").addEventListener("click", async () => {
   if (!docs.length) return;
   const pages = docs.reduce((n, d) => n + d.pages.length, 0);
   if (!confirm(`Discard ${plural(docs.length, "document")} and ${plural(pages, "scanned page")}? ` +
-               "They will not be uploaded, and this cannot be undone.")) return;
+               "They won't be uploaded, and you can't undo this.")) return;
   await act(() => post("/api/docs/bulk-discard", { ids: docs.map((d) => d.id) }));
   selected.clear();
   render();
@@ -548,7 +565,7 @@ function addDrag(card, doc) {
   card.addEventListener("dragover", (e) => {
     if (!dragId || dragId === card.dataset.id) return;
     e.preventDefault();
-    const after = e.offsetX > card.offsetWidth / 2;
+    const after = e.clientX > card.getBoundingClientRect().left + card.offsetWidth / 2;
     card.classList.toggle("drop-after", after);
     card.classList.toggle("drop-before", !after);
   });
@@ -575,7 +592,7 @@ async function act(fn) {
     if (busy()) poll();
   } catch (err) {
     showError(err.message);
-    await refresh();
+    await refresh().catch(() => {});  // if Scan Station can't be reached, the message says so
   }
 }
 
@@ -631,15 +648,17 @@ async function sendPhotos(files) {
   let failed = "";
   const replace = photoInto.startsWith("replace:") ? photoInto.slice(8) : "";
   if (replace) files = files.slice(0, 1);  // one page is being replaced
+  let into = photoInto;
   for (const [i, file] of files.entries()) {
     photoBusy = files.length > 1 ? `Processing photo ${i + 1} of ${files.length}…` : "Processing the photo…";
     render();
     const form = new FormData();
     form.append("photo", await shrinkPhoto(file), "photo.jpg");
     if (replace) form.append("replace", replace);
-    else form.append("into", i === 0 ? photoInto : "current");  // several pictures make one document
+    else form.append("into", into);
     form.append("mode", $("mode").value);
     await act(() => api("/api/photo", { method: "POST", body: form }));
+    if (!lastError) into = "current";  // several pictures make one document
     failed = lastError || failed;
   }
   photoBusy = "";
@@ -684,7 +703,7 @@ async function duplicatesOk(ids) {
   const lines = found.map((d) => d.like
     ? `Document ${d.number} looks like "${d.like.name}", uploaded ${d.like.at}.`
     : `Document ${d.number} looks like document ${d.twin}, in the same upload.`);
-  if (found.length) lines.push("", "It may be the same paper scanned again.");
+  if (found.length) lines.push("", "It may be the same page scanned twice.");
   if (unchecked.length) {
     lines.push("", `There wasn't time to check ${unchecked.length === 1 ? "document" : "documents"} ` +
                `${unchecked.join(", ")} against earlier uploads.`);
@@ -703,7 +722,7 @@ $("discard").addEventListener("click", async () => {
   const doc = currentDoc();
   if (!doc) return;
   const what = doc.pages.length ? ` and its ${plural(doc.pages.length, "scanned page")}` : "";
-  if (!confirm(`Discard document ${doc.number}${what}? This cannot be undone.`)) return;
+  if (!confirm(`Discard document ${doc.number}${what}? You can't undo this.`)) return;
   await act(() => post(`/api/docs/${doc.id}/discard`));
 });
 
@@ -713,7 +732,7 @@ $("discard").addEventListener("click", async () => {
 function chosen(key) {
   const doc = currentDoc(), saved = doc && doc.meta[key];
   const listed = [...$(key).options].some((o) => o.value === String(saved));
-  return $(key).value || (saved && !listed ? saved : null);
+  return Number($(key).value) || (saved && !listed ? saved : null);
 }
 
 function readMeta() {
@@ -722,8 +741,8 @@ function readMeta() {
     created: $("created").value,
     correspondent: chosen("correspondent"),
     document_type: chosen("document_type"),
-    tags: [...document.querySelectorAll(".tag[aria-pressed=true]")].map((b) => Number(b.dataset.id))
-      .concat(hiddenSelectedTags()),
+    tags: [...document.querySelectorAll("#tags .tag[aria-pressed=true]")].map((b) => Number(b.dataset.id))
+      .concat(hiddenSelectedTags()).sort((a, b) => a - b),
   };
 }
 
@@ -731,7 +750,7 @@ function readMeta() {
 function hiddenSelectedTags() {
   const doc = currentDoc();
   if (!doc) return [];
-  const shown = new Set([...document.querySelectorAll(".tag")].map((b) => Number(b.dataset.id)));
+  const shown = new Set([...document.querySelectorAll("#tags .tag")].map((b) => Number(b.dataset.id)));
   return doc.meta.tags.filter((t) => !shown.has(t));
 }
 
@@ -744,10 +763,17 @@ async function flushMeta() {
   clearTimeout(metaTimer);
   const doc = currentDoc();
   if (!doc || shownDocId !== doc.id || !EDITABLE.has(doc.status)) return;
-  const meta = readMeta();
-  if (JSON.stringify(meta) === JSON.stringify(doc.meta)) return;
+  const form = JSON.stringify(readMeta());
+  if (form === formFilled) return;
+  // Send only what was changed here, over the latest saved details: another device may have
+  // changed the rest since this form was filled.
+  const meta = JSON.parse(form), was = JSON.parse(formFilled);
+  for (const key of Object.keys(meta)) {
+    if (JSON.stringify(meta[key]) === JSON.stringify(was[key])) meta[key] = doc.meta[key];
+  }
   try {
     state = await post(`/api/docs/${doc.id}/meta`, meta);
+    if (shownDocId === doc.id) formFilled = form;  // anything typed since still counts as a change
     renderQueue();
   } catch (err) {
     showError(err.message);
@@ -769,6 +795,8 @@ let uploadOnly = false;
 let unseenLists = [];  // lists this Paperless token may not see
 
 function showListFields() {
+  $("preset-add").title = uploadOnly ? "Saves the scan options"
+    : "Saves the scan options, plus the correspondent, document type and tags of the open document";
   for (const [kind, field] of Object.entries(LIST_FIELDS)) {
     const hide = uploadOnly || unseenLists.includes(kind);
     for (const id of field.ids) $(id).closest("label").hidden = hide;
@@ -782,6 +810,7 @@ function showListFields() {
 async function loadMeta() {
   try {
     const meta = await api("/api/paperless/meta");
+    await flushMeta();  // the form is filled again below
     for (const [key, items] of [["correspondent", meta.correspondents], ["document_type", meta.document_types]]) {
       for (const id of [key, `b-${key}`]) {
         $(id).length = 1;  // keep None or Keep as is: this runs again after Settings
@@ -827,6 +856,8 @@ $("tagfilter").addEventListener("input", renderTags);
 
 function openViewer(i) {
   viewerIndex = i;
+  lastError = "";  // the viewer shows its own errors
+  $("v-more").open = false;
   $("viewer").hidden = false;
   showViewer();
 }
@@ -837,12 +868,12 @@ function showViewer() {
   if (!page) return closeViewer();
   if (cropBox) return;  // leave the page alone while it is being cropped
   $("v-img").src = `/pages/${page.id}/preview.jpg?v=${page.rev}`;
-  $("v-cap").textContent = `Page ${viewerIndex + 1} of ${doc.pages.length}` + (page.excluded ? ", left out" : "") +
+  $("v-cap").textContent = lastError || `Page ${viewerIndex + 1} of ${doc.pages.length}` + (page.excluded ? ", left out" : "") +
     (page.crop ? ", cropped" : "");
+  $("v-cap").classList.toggle("error", !!lastError);
   const editable = EDITABLE.has(doc.status);
   for (const id of ["v-rotl", "v-rotr", "v-exclude", "v-crop", "v-rescan", "v-more"]) $(id).hidden = !editable;
   $("v-exclude").textContent = page.excluded ? "Put back" : "Leave out";
-  $("v-more").open = false;
   $("v-items").disabled = state.scan.running && doc.id === state.scan.target;
   $("v-rescan").disabled = state.scan.running || scanStarting || !scannerReady;
   $("v-photo").disabled = !!photoBusy || (state.scan.running && doc.id === state.scan.target);
@@ -933,7 +964,7 @@ $("v-rescan").addEventListener("click", () => {
 });
 $("v-items").addEventListener("click", async () => {
   const page = currentDoc().pages[viewerIndex];
-  if (!confirm("Make each receipt or card on this page a document of its own? The page itself is replaced by them.")) return;
+  if (!confirm("Turn each receipt or card on this page into its own document? They replace this page.")) return;
   $("v-cap").textContent = "Looking for separate items…";
   await act(() => post(`/api/pages/${page.id}/items`));
   if (lastError) { $("v-cap").textContent = lastError; return; }
@@ -953,6 +984,8 @@ $("v-crop-reset").addEventListener("click", async () => {
 
 function step(delta) {
   const doc = currentDoc();
+  lastError = "";
+  $("v-more").open = false;
   viewerIndex = Math.max(0, Math.min(doc.pages.length - 1, viewerIndex + delta));
   showViewer();
 }
@@ -962,7 +995,7 @@ $("v-prev").addEventListener("click", () => step(-1));
 $("v-next").addEventListener("click", () => step(1));
 $("viewer").addEventListener("click", (e) => { if (e.target === $("viewer") && !cropBox) closeViewer(); });
 document.addEventListener("keydown", async (e) => {
-  if (viewerIndex < 0) return;
+  if (viewerIndex < 0 || e.metaKey || e.ctrlKey || e.altKey) return;  // Cmd+R reloads, not rotates
   const page = currentDoc().pages[viewerIndex];
   if (cropBox) {
     if (e.key === "Escape") cancelCrop();
@@ -1009,15 +1042,15 @@ function fillSettings(s) {
   // What the compose file sets can't be changed here; say so plainly, not just in a tooltip.
   $("s-paperless_url").readOnly = !!s.paperless_url_from_env;
   $("s-url-note").hidden = !s.paperless_url_from_env;
-  $("s-url-note").textContent = "Set in the compose file, so your token can't be sent elsewhere from here.";
+  $("s-url-note").textContent = "Set in the compose file, so nobody can send your token somewhere else from here.";
   $("s-link-row").hidden = !(s.server || s.values.paperless_link_url);
   $("s-paperless_link_url").readOnly = !!s.link_url_from_env;
   if (s.link_url_from_env) $("s-link-note").textContent = "Set in the compose file.";
   sField("upload_only").disabled = !!s.upload_only_from_env;
   const unseen = unseenLists.map((k) => LIST_FIELDS[k].name);
   $("s-upload-only-note").textContent = s.upload_only_from_env ? "Set in the compose file."
-    : unseen.length === 3 ? "This token can't see any of these, so they're already hidden. Turning on Upload only suits it."
-    : unseen.length ? `This token can't see ${unseen.join(" or ")}, so that's hidden already.` : "";
+    : unseen.length === 3 ? "This token isn't allowed to see any of these, so they're already hidden. You may as well turn this on."
+    : unseen.length ? `This token isn't allowed to see ${unseen.join(" or ")}, so they're already hidden.` : "";
   $("s-upload-only-note").hidden = !$("s-upload-only-note").textContent;
   $("s-token").readOnly = !!s.token_from_env;
   $("s-token").placeholder = s.token_from_env ? "Set in the compose file" : "Paste a token to replace the saved one";
@@ -1099,7 +1132,7 @@ async function saveSettings() {
   if ($("s-token").value.trim()) s = await post("/api/settings/token", { token: $("s-token").value.trim() });
   else if (forgotten) {
     fillSettings(s);
-    throw new Error("The address changed, so the saved token was forgotten. Paste the token again, then Save.");
+    throw new Error("The address changed, so Scan Station cleared the saved token to keep it safe. Paste the token again, then press Save.");
   }
   fillSettings(s);
   return s;
@@ -1135,7 +1168,7 @@ $("s-test").addEventListener("click", async () => {
   } catch (err) { $("s-test-result").textContent = ""; $("s-error").textContent = err.message; }
 });
 $("s-reset").addEventListener("click", async () => {
-  if (!confirm("Put every setting back to the built-in default? The Paperless address and token stay.")) return;
+  if (!confirm("Put every setting back to how it came? The Paperless address, token and chosen scanner stay.")) return;
   try { fillSettings(await post("/api/settings/reset")); loadMeta(); } catch (err) { $("s-error").textContent = err.message; }
 });
 
@@ -1158,7 +1191,10 @@ async function watchChanges() {
 }
 
 (async function start() {
-  await refresh();
+  try { await refresh(); } catch (err) {
+    showError(`${err.message.replace(/, then try again\.$/, "")}, then reload this page.`);
+    return;
+  }
   initSettings();
   if (busy()) poll();
   setInterval(watchChanges, 2000);
@@ -1183,7 +1219,7 @@ async function checkScanner() {
   checkScanner.busy = true;
   $("scanner-again").disabled = true;
   try {
-    scanner = await api("/api/scanner").catch(() => ({ found: false, detail: "Could not check", devices: [] }));
+    scanner = await api("/api/scanner").catch(() => ({ found: false, detail: "Couldn't check for a scanner", devices: [] }));
   } finally {
     checkScanner.busy = false;
     $("scanner-again").disabled = false;

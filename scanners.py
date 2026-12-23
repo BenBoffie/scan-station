@@ -164,7 +164,8 @@ def sources_offered(options):
     """Which of Scan Station's sources this device can do."""
     if not (options.get("source") or {}).get("values"):
         return ["Flatbed"]  # no source option: a plain flatbed
-    return [s for s in ("ADF Duplex", "ADF Front", "Flatbed") if pick_source(options, s)]
+    return [s for s in ("ADF Duplex", "ADF Front", "Flatbed") if pick_source(options, s)] \
+        or ["Flatbed"]  # names this app doesn't know: let the scanner use its own choice
 
 
 def pick_resolution(options, dpi):
@@ -200,17 +201,19 @@ def build_args(scanimage, device, options, settings, width, length, pattern, ext
     source = settings["source"]
     if (options.get("source") or {}).get("values"):
         name = pick_source(options, source)
-        if not name:
-            return None, ("This scanner cannot scan " + {"ADF Duplex": "both sides from the feeder",
+        if not name and any(pick_source(options, s) for s in ("ADF Duplex", "ADF Front", "Flatbed")):
+            return None, ("This scanner can't scan " + {"ADF Duplex": "both sides from the feeder",
                           "ADF Front": "from a feeder", "Flatbed": "from a flatbed"}[source]
                           + ". Pick another option under Sides.")
-        args += ["--source", name]
+        if name:
+            args += ["--source", name]
     elif source != "Flatbed":
         return None, "This scanner has no document feeder. Choose Flatbed under Sides."
     if usable(options, "mode"):
         mode = pick_mode(options, settings["mode"])
         if not mode:
-            return None, f"This scanner has no {settings['mode'].lower()} mode."
+            return None, ("This scanner can't scan in " + {"Color": "colour", "Gray": "greyscale",
+                          "Lineart": "black and white"}[settings["mode"]] + ". Pick another option under Colour.")
         args += ["--mode", mode]
     if usable(options, "resolution"):
         args += ["--resolution", str(pick_resolution(options, settings["resolution"]))]

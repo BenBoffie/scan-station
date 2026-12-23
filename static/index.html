@@ -76,10 +76,10 @@
     </div>
 
     <div id="empty" class="empty">
-      <p>Load the feeder and press <strong>Scan</strong>. Pages come out the right way up.</p>
-      <p class="muted">No scanner? The arrow beside Scan has <strong>Photo as a new document</strong>: lay the page on something
-      darker than the paper. For a pile of documents, choose how to split them under
-      <strong>Change</strong>.</p>
+      <p>Put your pages in the scanner and press <strong>Scan new document</strong>.</p>
+      <p class="muted">Scanning a pile of different documents? Press <strong>Change</strong> to choose how to split them.</p>
+      <p class="muted">No scanner? You can take a photo of the page instead. Lay it on something darker than the
+      paper. If you don't see the photo button, it's under the arrow beside the scan button.</p>
     </div>
     <div id="sent" class="empty" hidden></div>
     <div id="pages" class="pages"></div>
@@ -140,7 +140,7 @@
 <div id="viewer" class="viewer" hidden>
   <div class="v-top">
     <span id="v-cap"></span>
-    <span class="v-help" tabindex="0" title="Arrow keys move between pages, R rotates, X leaves out or puts back, C crops, Esc closes">?</span>
+    <span class="v-help" tabindex="0" role="img" aria-label="Keyboard shortcuts: arrow keys change page, R rotates, X leaves the page out or puts it back, C crops, Esc closes" title="Keyboard shortcuts: arrow keys change page, R rotates, X leaves the page out or puts it back, C crops, Esc closes">?</span>
     <button class="close" id="v-close" aria-label="Close">✕</button>
   </div>
   <button class="nav prev" id="v-prev" aria-label="Previous page">‹</button>
@@ -178,9 +178,9 @@
       <h2>Settings</h2>
       <button type="button" id="s-close" class="icon" aria-label="Close">✕</button>
     </div>
-    <p id="s-welcome" class="hint welcome" hidden>Welcome. To send scans to Paperless, add its address
-    and an API token, then press <strong>Test connection</strong>. You can scan and check pages
-    before this is done.</p>
+    <p id="s-welcome" class="hint welcome" hidden>Welcome. To upload to Paperless, Scan Station needs its address
+    and an API token. Fill them in below, then press <strong>Test connection</strong>. You can scan
+    before you do this.</p>
 
     <div class="s-body">
       <nav class="s-nav" role="tablist" aria-label="Settings sections">
@@ -221,43 +221,43 @@
           <details class="info"><summary>Other scanners</summary>
             <p class="hint">Only the Canon DR-C125 is tested. Others should work, but may need these settings
             changed. <a href="https://github.com/BenBoffie/scan-station/issues" target="_blank" rel="noopener">Tell me how yours goes</a>.</p></details>
-          <label>Rotate pages on arrival <select id="s-rotate_degrees">
+          <label>Turn every page <select id="s-rotate_degrees">
             <option value="0">Don't rotate</option><option value="90">90° clockwise</option>
             <option value="180">Upside down (180°)</option><option value="270">90° anticlockwise</option></select>
-            <span class="hint">For scanners that deliver pages sideways or upside down.</span></label>
+            <span class="hint">For scanners that scan pages sideways or upside down.</span></label>
           <label class="check"><input id="s-deskew" type="checkbox"> Straighten crooked pages</label>
           <label class="check"><input id="s-double_feed_detection" type="checkbox"> Stop when two sheets feed together</label>
           <label class="check"><input id="s-scanner_button.enabled" type="checkbox"> Scan when the scanner's button is pressed
             <span class="hint">While on, other apps can't use the scanner.</span></label>
           <label>The button uses the preset <select id="s-scanner_button.preset"></select>
-            <span class="hint">Not the options on screen.</span></label>
+            <span class="hint">It ignores the options chosen on the main screen.</span></label>
         </fieldset>
 
         <fieldset id="s-sec-cleanup" hidden>
           <legend>Clean-up</legend>
           <label class="check"><input id="s-blank_page.leave_out" type="checkbox"> Leave out blank pages
-            <span class="hint">They stay in the document, marked left out. Click one to put it back.</span></label>
+            <span class="hint">They aren't deleted. You can put one back from the page list.</span></label>
           <label>Blank page sensitivity <span class="range"><input id="s-blank_page.max_dark_percent" type="range" min="0" max="0.2" step="0.005"><output></output></span>
-            <span class="hint">Raise it if blank backs get through. Lower it if light pages are left out.</span></label>
+            <span class="hint">Turn it up if blank pages are kept. Turn it down if pages with faint print are left out.</span></label>
           <label class="check"><input id="s-punch_holes.remove" type="checkbox"> Remove punched holes</label>
           <label class="check"><input id="s-grey_when_colourless" type="checkbox"> Save pages with no colour as greyscale
             <span class="hint">A stamp, logo or highlighter keeps a page in colour.</span></label>
-          <label class="check"><input id="s-show_through.remove" type="checkbox"> Remove show-through on thin paper
-            <span class="hint">Can also fade faint print, so it's off unless you need it.</span></label>
+          <label class="check"><input id="s-show_through.remove" type="checkbox"> Hide print showing through from the other side
+            <span class="hint">Useful for thin paper. It can also fade faint print.</span></label>
           <label class="check"><input id="s-colour.correction" type="checkbox"> Correct this scanner's colour
-            <span class="hint">Fixes a colour cast measured for this model. Only the DR-C125 has one so far.</span></label>
+            <span class="hint">Makes colours closer to the paper. Only works with the Canon DR-C125 so far.</span></label>
           <label>Colour strength <span class="range"><input id="s-colour.saturation" type="range" min="0.3" max="1.5" step="0.05"><output></output></span>
-            <span class="hint">1 is as scanned.</span></label>
+            <span class="hint">1 leaves colours as scanned.</span></label>
           <label>Brightness <span class="range"><input id="s-colour.brightness" type="range" min="0.7" max="1.3" step="0.02"><output></output></span></label>
           <p class="hint">Changes apply from the next scan.</p>
         </fieldset>
 
         <fieldset id="s-sec-upload" hidden>
           <legend>Uploading</legend>
-          <label class="check"><input id="s-duplicate_warning" type="checkbox"> Warn before uploading a likely duplicate
+          <label class="check"><input id="s-duplicate_warning" type="checkbox"> Warn me if I've probably uploaded this before
             <span class="hint">Compares each document with your recent uploads.</span></label>
           <label>PDF image quality <span class="range"><input id="s-jpeg_quality" type="range" min="40" max="95" step="5"><output></output></span>
-            <span class="hint">Higher is sharper, but larger. Black and white is always lossless.</span></label>
+            <span class="hint">Higher looks better but makes bigger files. Doesn't affect black and white pages.</span></label>
           <label>Keep a copy of each uploaded PDF in
             <span class="row"><input id="s-copy_folder" type="text" spellcheck="false" style="flex:1">
               <button type="button" id="s-copy-choose" hidden>Choose…</button>

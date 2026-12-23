@@ -106,10 +106,10 @@ def check_limited_token(app, get, post):
     test = lambda: post("/api/settings/test").get_json()
     FakePaperless.perms = [p for p in full if p != "view_paperlesstask"]
     r = test()
-    check(r["ok"] and "can't see its tasks" in r["message"], f"test warns without task access: {r}")
+    check(r["ok"] and "PaperlessTask: View" in r["message"], f"test warns without task access: {r}")
     FakePaperless.perms = [p for p in full if p != "add_document"]
     r = test()
-    check(not r["ok"] and "can't add documents" in r["message"], f"test fails without upload: {r}")
+    check(not r["ok"] and "isn't allowed to upload" in r["message"], f"test fails without upload: {r}")
     FakePaperless.perms = full
 
     FakePaperless.forbid = {"/api/ui_settings/"}
@@ -118,7 +118,7 @@ def check_limited_token(app, get, post):
           and "tasks" not in r["message"], f"test passes for a token that can't read UI settings: {r}")
     FakePaperless.forbid = {"/api/ui_settings/", "/api/tasks/"}
     r = test()
-    check(r["ok"] and "can't see its tasks" in r["message"], f"and says when it can't see tasks: {r}")
+    check(r["ok"] and "PaperlessTask: View" in r["message"], f"and says when it can't see tasks: {r}")
 
     if os.environ.get("SCANSTATION_TOKEN") == TOKEN:
         FakePaperless.forbid = set()
@@ -138,10 +138,10 @@ def check_limited_token(app, get, post):
         app.state["docs"].append(doc)
     app.start_worker()
     for _ in range(40):
-        if "can't see its tasks" in doc["message"]:
+        if "PaperlessTask: View" in doc["message"]:
             break
         time.sleep(0.25)
-    check(doc["status"] == "processing" and "can't see its tasks" in doc["message"] and pdf.exists(),
+    check(doc["status"] == "processing" and "PaperlessTask: View" in doc["message"] and pdf.exists(),
           f"a task the token can't see keeps the PDF and says why: {doc['message']}")
     FakePaperless.forbid = set()
     for _ in range(40):
@@ -192,6 +192,70 @@ def check_upload_only(app, get, post):
     del os.environ["SCANSTATION_UPLOAD_ONLY"]
     post("/api/settings", {"values": {"upload_only": False}})
     check(not get("/api/paperless/meta")["upload_only"], "and off again")
+
+
+def check_review_fixes(app, get, post, paperless_port):
+    """Bugs found reading through the whole app, December 2026."""
+    page = next(p for d in app.state["docs"] for p in d["pages"] if (app.page_dir(p["id"]) / "original.png").exists())
+    doc = lambda n: {"id": f"same{n}", "number": n, "pages": [{**page, "excluded": False}], "meta": dict(app.EMPTY_META)}
+
+    # Two uploads in one second must not share a file: the PDF is kept until Paperless has it.
+    clock, app.time.strftime = app.time.strftime, lambda *a: "2026-12-23 100000"
+    try:
+        kept = [app.upload(doc(n))[1] for n in (1, 2)]
+    finally:
+        app.time.strftime = clock
+    check(kept[0] != kept[1] and all(p.exists() for p in kept), "two PDFs in one second are both kept")
+    for n, p in enumerate(kept, 1):
+        p.unlink()
+        app.forget_sent(f"same{n}")
+
+    r = post(f"/api/pages/{page['id']}/crop", {"box": [0, 0, 0.01, 0.01]})
+    check(r.status_code == 400 and r.get_json()["error"] == "The crop is too small", "a refused crop says why")
+    r = post("/api/docs/nothere/select")
+    check(r.status_code == 404 and "no longer here" in r.get_json()["error"], "a missing document says so")
+
+    draft = next(d for d in app.state["docs"] if d["pages"] and d["status"] in ("draft", "failed"))
+    r = post("/api/docs/bulk-meta", {"ids": ["gone", draft["id"]], "clear_title": True})
+    check(r.status_code == 200, "bulk changes go ahead when a ticked document has gone")
+
+    url = app.CONFIG["paperless_url"]
+    app.CONFIG["paperless_url"] = f"http://127.0.0.1:{free_port()}"
+    r = post("/api/settings/test").get_json()
+    app.CONFIG["paperless_url"] = url
+    check(not r["ok"] and "can't reach Paperless" in r["message"] and "HTTPConnection" not in r["message"],
+          f"an unreachable Paperless is explained: {r['message']}")
+
+    check("jammed" in app.scanner_problem("sane_start: Document feeder jammed"), "a jam is explained")
+
+    # A page that can't be processed: the ones before it are kept, and an upload that failed is a
+    # draft again once pages are added.
+    draft["status"] = "failed"
+    post(f"/api/docs/{draft['id']}/select")
+    before, real, calls = len(draft["pages"]), app.ingest, []
+
+    def ingest(*args):
+        calls.append(1)
+        if len(calls) == 3:
+            raise OSError("No space left on device")
+        return real(*args)
+    app.ingest = ingest
+    kinds = os.environ.get("FAKE_KINDS")
+    os.environ["FAKE_KINDS"] = "text,text,text,text"
+    try:
+        r = post("/api/scan", {"source": "ADF Duplex", "mode": "Gray", "resolution": 150, "paper": "A4",
+                               "split": 0, "into": "current"})
+        check(r.status_code == 200, "scan started")
+        for _ in range(240):
+            if not app.scan_status["running"]:
+                break
+            time.sleep(0.25)
+    finally:
+        app.ingest = real
+        os.environ["FAKE_KINDS"] = kinds
+    check(len(draft["pages"]) == before + 2 and "Page 3" in app.scan_status["error"],
+          f"pages before a failure are kept: {len(calls)} read, {app.scan_status}")
+    check(draft["status"] == "draft", "a failed document with new pages is a draft again")
 
 
 def main():
@@ -314,7 +378,7 @@ def main():
     s = get("/api/scanner")
     check(not s["tested"] and s["sources"] == ["Flatbed"], "Epson flatbed found, untested, offers Flatbed only")
     s = scan("ADF Duplex")
-    check("cannot scan both sides" in s["error"], "feeder scan on a flatbed explained, not attempted")
+    check("can't scan both sides" in s["error"], "feeder scan on a flatbed explained, not attempted")
     before = sum(len(d["pages"]) for d in get("/api/state")["docs"])
     s = scan("Flatbed")
     after = sum(len(d["pages"]) for d in get("/api/state")["docs"])
@@ -657,6 +721,7 @@ def main():
 
     check_limited_token(app, get, post)
     check_upload_only(app, get, post)
+    check_review_fixes(app, get, post, paperless_port)
     server.shutdown()
     print("PASS")
 

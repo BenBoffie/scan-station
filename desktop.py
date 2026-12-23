@@ -68,8 +68,8 @@ def main():
         if busy:
             return window.create_confirmation_dialog(
                 "Quit Scan Station?",
-                "A scan or upload is still running. Quitting stops it; an interrupted upload "
-                "goes back to the list to send again.")
+                "A scan or upload is still running, and quitting stops it. If an upload is "
+                "stopped, the document stays in the list so you can upload it again.")
         return True
 
     window.events.closing += closing

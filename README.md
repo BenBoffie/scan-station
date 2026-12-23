@@ -27,21 +27,21 @@ but others are untested and the app says so. See [Other scanners](#other-scanner
 - Scans long documents in several loads, and splits a pile into documents: every 1 to 4 sheets,
   at blank separator sheets, or at `PATCHT` barcode sheets.
 - Cuts several receipts on the flatbed into a document each.
-- Turns, straightens and trims pages, leaves out blank backs (kept, in case it's wrong), paints
-  out punched holes, saves colourless colour scans as greyscale, and can fade show-through.
+- Turns, straightens and trims pages, and covers up punched holes. Blank pages are left out, but
+  you can put them back. It can also hide print showing through from the other side.
 - Lets you rotate, crop, reorder, rescan, leave out, split and merge pages before uploading.
-- Sets title, date, correspondent, document type and tags from your Paperless lists, per
-  document or for several at once. Blank fields are left for Paperless to work out.
+- Lets you set the title, date, correspondent, document type and tags, for one document or
+  several at once. Leave them blank and Paperless works them out.
 - Saves presets for scans you do often, and can start a scan from the scanner's own button.
 - Warns before uploading what looks like a rescan of something already uploaded.
-- Deletes nothing until Paperless confirms it has the document.
+- Keeps each PDF until Paperless confirms it has the document.
 
 Paperless does the text recognition (OCR). Scan Station sends it the page images in a PDF.
 
 ## Run it in a container
 
-1. Add it to your Paperless stack. [`compose.example.yaml`](compose.example.yaml) has comments;
-   this is the gist:
+1. Add it to your Paperless stack. [`compose.example.yaml`](compose.example.yaml) explains each
+   line. The short version:
 
    ```yaml
    scan-station:
@@ -80,10 +80,10 @@ Paperless does the text recognition (OCR). Scan Station sends it the page images
 | --- | --- |
 | `SCANSTATION_PASSWORD` | Login password. Required. `SCANSTATION_PASSWORD_FILE` reads it from a file (a Docker secret) |
 | `SCANSTATION_TOKEN` | Paperless API token. `SCANSTATION_TOKEN_FILE` reads it from a file |
-| `SCANSTATION_PAPERLESS_URL` | Where the container reaches Paperless. Set here, it's locked in Settings so nobody with the login can send your token elsewhere |
+| `SCANSTATION_PAPERLESS_URL` | Where the container reaches Paperless. Set here, it's locked in Settings so nobody who logs in can send your token somewhere else |
 | `SCANSTATION_PAPERLESS_LINK_URL` | The address your browser opens Paperless at, for **Open in Paperless** |
-| `SCANSTATION_HTTPS` | `1` if you reach it over HTTPS, so the login cookie is HTTPS only |
-| `SCANSTATION_NO_LOGIN` | `1` turns the login off. Only behind a reverse proxy that asks for one |
+| `SCANSTATION_HTTPS` | `1` if you reach it over HTTPS, so logins are only sent over HTTPS |
+| `SCANSTATION_NO_LOGIN` | `1` turns the login off. Only use it behind a reverse proxy that has its own login |
 | `SCANSTATION_UPLOAD_ONLY` | `true` or `false` sets [Upload only](#upload-only) and locks it in Settings |
 | `SCANSTATION_COPY_DIR` | A mounted folder to keep a copy of every uploaded PDF |
 
@@ -104,7 +104,7 @@ only offer this over HTTPS.
 device number) rather than `devices:`, so a scanner that's replugged or switched off and on is
 still seen.
 
-If the server sees the scanner but the container doesn't, it's permissions. The container runs
+If the server sees the scanner but the container doesn't, the container isn't allowed to use it. The container runs
 as user 1000 in the `scanner` and `lp` groups. If `docker exec -u 0 scan-station scanimage -L`
 finds it but the same command without `-u 0` doesn't, add `group_add: ["<device group id>"]` or
 run as `user: "0:0"`. **On Synology, use `user: "0:0"`**: its USB devices belong to root only.
@@ -191,7 +191,7 @@ scan options and puts its details on each new document. Change an option and it'
 saving a preset named Default replaces it. Presets are shared between devices.
 
 **Scanner button.** Turn it on in Settings and pick which preset it uses. It's off by default
-because Scan Station has to keep polling the scanner while it's on.
+because Scan Station has to check the scanner every second, which stops other apps using it.
 
 **Photos.** Choose **Photo as a new document** from the arrow beside the Scan button (with no
 scanner connected, the Scan button does this). Lay the page on a darker surface with the whole
@@ -220,16 +220,16 @@ by key, so `{"colour": {"saturation": 0.9}}` changes just that value.
 |---|---|
 | `paperless_url`, `paperless_link_url` | Paperless's address, and the one your browser uses if different |
 | `scanner` | Which scanner, as `backend\|model`. Empty: a tested scanner if plugged in, else the first found |
-| `scanner_profiles` | Per-model tuning (`match`, `name`, `tested`, `full_length`, `settings`). Only the DR-C125 has one |
+| `scanner_profiles` | Settings for particular scanners (`match`, `name`, `tested`, `full_length`, `settings`). Only the DR-C125 has one |
 | `defaults` | Starting scan options. After that it remembers your last choices |
 | `rotate_degrees` | Turns every page. The DR-C125 profile sets 180, as it delivers pages upside down |
 | `background` | The scanner background's grey level and tolerance, used for trimming and straightening |
-| `auto_crop` | The driver's own crop. Off: on the DR-C125 it cut into the page |
+| `auto_crop` | The scanner software's own crop. Off, because it cut into the page on the DR-C125 |
 | `colour` | Per-channel `gamma` and `gain`, plus `saturation` and `brightness`. 1 is as scanned |
 | `deskew` | Straightens pages from the paper's top edge, or the text lines |
 | `double_feed_detection` | Stops if two sheets feed together |
 | `blank_page` | What counts as blank, and `leave_out` to leave blank pages out of the upload |
-| `punch_holes.remove` | Paints out punched holes. On |
+| `punch_holes.remove` | Covers up punched holes. On |
 | `show_through` | `remove` fades print showing through thin paper (`strength` 30). Off, as it also fades faint print |
 | `grey_when_colourless` | Saves colour scans with no real colour as greyscale |
 | `barcode_split.string` | Separator barcode text. `PATCHT`, as in Paperless |
@@ -247,23 +247,22 @@ Users & Groups.
 | Permission | What Scan Station uses it for | Without it |
 |---|---|---|
 | Document: Add | Uploading | Nothing uploads |
-| PaperlessTask: View | Confirming Paperless has the document before deleting the local PDF | Uploads work, but each PDF stays in the outbox and the document stays at "can't confirm" |
-| UISettings: View | Test connection names the user and checks the two permissions above | Test connection can't check them; upload a test page instead |
-| Tag, Correspondent, DocumentType: View | The pick lists | That field is hidden; set it in Paperless later |
+| PaperlessTask: View | Checking that Paperless has the document, so the PDF can be deleted | Uploads work, but Scan Station keeps every PDF and can't tell you when a document has arrived |
+| UISettings: View | **Test connection** uses it to check the two permissions above | Upload a test page to check instead |
+| Tag, Correspondent, DocumentType: View | The lists you choose from | That field is hidden. Set it in Paperless instead |
 
 ### Upload only
 
-If you sort documents in Paperless, turn on **Upload only** in Settings, Paperless. Scan Station
-then hides correspondent, document type and tags, never asks Paperless for them, and doesn't send
-any that a preset or an earlier draft has saved. Title and date stay. The token's user needs only
-Document: Add and PaperlessTask: View. The local PDF is still kept until Paperless confirms it
-has the document.
+If you'd rather sort documents in Paperless, turn on **Upload only** under **Settings > Paperless**.
+It hides correspondent, document type and tags, and doesn't send them, even if a preset or an
+earlier document has some saved. You can still set a title and date.
 
-### Whose tasks it sees
+The token's user then only needs Document: Add and PaperlessTask: View.
 
-Paperless shows a user without staff status only their own tasks, so PaperlessTask: View doesn't show
-other people's documents. This was checked against the Paperless-ngx source; older versions of
-Paperless may need more.
+### What PaperlessTask: View lets the user see
+
+Only their own uploads and Paperless's system tasks, as long as **Admin** is off for that user.
+This is how current versions of Paperless-ngx work. Older ones may differ.
 
 ## Other scanners
 
@@ -289,14 +288,14 @@ If yours works, or needs changes to work, [open an issue](../../issues) with its
 
 Inside: `config.json` (settings), `presets.json`, `draft/` (documents in progress, deleted once
 Paperless accepts them), `sent/` (small copies of recent first pages, for the duplicate
-warning) and `outbox/` (PDFs waiting on Paperless; one left there means Paperless rejected it,
-and the app says why).
+warning) and `outbox/` (PDFs that Paperless hasn't confirmed yet, or couldn't add; the app
+says why).
 
 ## Troubleshooting
 
 - **Scanner not found:** check it's on and plugged in, then `scanimage -L`. In the container,
   see [USB scanners](#usb-scanners).
-- **Jam or double feed:** pages before it are kept. Clear it, reload the rest and choose
+- **Paper jam, or two sheets fed together:** the pages before it are kept. Clear it, reload the rest and choose
   **Scan more into document N**.
 - **Can't load lists from Paperless:** press **Test connection** in Settings.
 - **400 Bad Request:** see step 3 of [Run it in a container](#run-it-in-a-container).

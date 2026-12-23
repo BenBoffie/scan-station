@@ -28,6 +28,7 @@ from pathlib import Path
 import img2pdf
 import requests
 from flask import Flask, abort, jsonify, redirect, request, send_file, send_from_directory, session
+from werkzeug.exceptions import HTTPException
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageMath, ImageOps, ImageStat
 
 import sys
@@ -104,7 +105,11 @@ def load_config():
     return config
 
 
-CONFIG = load_config()
+try:
+    CONFIG = load_config()
+except ValueError as exc:
+    sys.exit(f"Scan Station can't read its settings file, {DATA / 'config.json'}: {exc}. "
+             "Fix the mistake, or delete the file to go back to the built-in settings.")
 config_lock = threading.Lock()
 CONFIG["port"] = int(os.environ.get("SCANSTATION_PORT", CONFIG["port"]))
 
@@ -202,7 +207,7 @@ def load_state():
                 "batches": data.get("batches", 0), "next_number": 1 if doc["pages"] else 0}
     for doc in data["docs"]:  # an upload cut off by a restart goes back to draft
         if doc["status"] in ("queued", "uploading"):
-            doc["status"], doc["message"] = "draft", "Upload was interrupted. Send it again."
+            doc["status"], doc["message"] = "draft", "The upload was interrupted. Upload it again."
     return data
 
 
@@ -288,7 +293,7 @@ def find_page(page_id):
 
 def editable(doc):
     if doc["status"] not in ("draft", "failed"):
-        abort(409, "This document is being sent")
+        abort(409, "This document is being uploaded")
     if doc["status"] == "failed":
         doc["status"] = "draft"
 
@@ -1108,9 +1113,13 @@ def find_device():
         try:
             devices = scanners.list_devices(SCANIMAGE)
         except (OSError, subprocess.TimeoutExpired) as exc:
-            return None, f"scanimage could not run: {exc}", {}
+            if isinstance(exc, subprocess.TimeoutExpired):
+                return None, "The scanner took too long to answer. Switch it off and on, then try again.", {}
+            if isinstance(exc, FileNotFoundError):
+                return None, "SANE, the software that runs the scanner, isn't installed. The README has the steps.", {}
+            return None, f"The scanner software (SANE) wouldn't start: {exc}", {}
         if not devices:
-            return None, "Scanner not found. Check it is plugged in and switched on.", {}
+            return None, "Scanner not found. Check it's plugged in and switched on.", {}
         device, desc = scanners.choose(devices, CONFIG.get("scanner", ""), profiles)
     profile = scanners.profile_for(device, desc, profiles)
     if profile != PROFILE:
@@ -1137,6 +1146,9 @@ def scan_args(device, settings, pattern):
         # Could not read the options: use the ones known to work on the DR-C125.
         options = scanners.parse_options(CANON_DR_OPTIONS)
     args, problem = scanners.build_args(SCANIMAGE, device, options, settings, width, length, pattern, extras)
+    if scanners.usable(options, "resolution"):
+        # The nearest the scanner can do. The page's size in the PDF is worked out from it.
+        settings["resolution"] = scanners.pick_resolution(options, settings["resolution"])
     if args and settings.get("replace"):
         # Rescanning one page: one sheet only. scanimage counts sides, so both sides is two.
         args = [a for a in args if not a.startswith("--batch-count")]
@@ -1178,6 +1190,7 @@ def place_pages(pages, into, split, pages_per_sheet, meta=None):
                    and d["status"] in ("draft", "failed")), None)
     if into == "current":
         doc = target or current_doc()
+        doc["status"] = "draft"  # it may have failed to upload; it has changed now
         doc["pages"] += pages
         return [doc["number"]]
     sheets = [pages[i:i + pages_per_sheet] for i in range(0, len(pages), pages_per_sheet)]
@@ -1218,6 +1231,25 @@ def place_pages(pages, into, split, pages_per_sheet, meta=None):
     return [d["number"] for d in docs]
 
 
+# What scanimage says when a scan stops, and what to tell the user.
+SCANNER_PROBLEMS = (
+    (("jam",), "The paper has jammed, or two sheets fed together. Clear the feeder, then scan the rest."),
+    (("cover is open", "cover open"), "The scanner's cover is open. Close it and try again."),
+    (("device busy",), "The scanner is busy. Close any other app that's using it, then try again."),
+    (("access to resource", "permission denied"), "Scan Station isn't allowed to use the scanner. "
+                                                  "The README's section on USB scanners has the fix."),
+    (("i/o", "open of device", "invalid argument"), "Lost contact with the scanner. Check its cable, "
+                                                    "switch it off and on, then try again."),
+)
+
+
+def scanner_problem(text):
+    for words, plain in SCANNER_PROBLEMS:
+        if any(word in text.lower() for word in words):
+            return f"{plain} (The scanner said: {text})"
+    return f"The scan stopped. The scanner said: {text}"
+
+
 def run_scan(settings, found=None):
     """found: the (device, description) begin_scan has just looked up, so it isn't looked up
     again (`scanimage -L` asks every SANE backend, network ones too, which takes seconds)."""
@@ -1254,10 +1286,8 @@ def run_scan(settings, found=None):
         elif "out of documents" not in stderr.lower():
             lines = [l for l in stderr.splitlines() if l.startswith("scanimage:") and "rounded" not in l]
             if lines or proc.returncode not in (0, 7):
-                problem = (lines[-1].replace("scanimage: ", "") if lines
-                           else f"scanimage stopped with code {proc.returncode}")
-                if "jam" in problem.lower():
-                    problem += ". Possibly a double feed or jam. Clear the feeder, then scan the rest."
+                problem = (scanner_problem(lines[-1].replace("scanimage: ", "")) if lines
+                           else f"The scan stopped early, and the scanner didn't say why (code {proc.returncode}).")
 
         with lock:
             state["batches"] += 1
@@ -1267,7 +1297,12 @@ def run_scan(settings, found=None):
         for i, f in enumerate(good):  # slow part, outside the lock so the page stays live
             scan_status["message"] = f"Processing page {i + 1} of {len(good)}"
             side = ("front" if i % 2 == 0 else "back") if duplex else "front"
-            page = ingest(f, batch, settings, side)
+            try:
+                page = ingest(f, batch, settings, side)
+            except Exception as exc:  # a full disk, say: keep the pages already done
+                problem = (f"Page {i + 1} of {len(good)} couldn't be processed ({exc}), so it and any "
+                           "pages after it are missing. Scan them again.")
+                break
             if settings["split"] == -2 and settings["into"] == "new" and not settings.get("replace"):
                 scan_status["message"] = f"Looking for barcodes on page {i + 1} of {len(good)}"
                 wanted = CONFIG.get("barcode_split", {}).get("string", "PATCHT")
@@ -1285,7 +1320,7 @@ def run_scan(settings, found=None):
                 if p is not use or doc is None:
                     shutil.rmtree(DRAFT / p["id"], ignore_errors=True)
             if doc is None:
-                scan_status.update(error="The page was removed, or its document sent, during the scan.",
+                scan_status.update(error="That page was removed, or its document was uploaded, while the scan was running.",
                                    message="")
             elif problem:
                 scan_status.update(error=problem, message="")
@@ -1309,13 +1344,13 @@ def run_scan(settings, found=None):
                 kind = "barcode" if settings["split"] == -2 else "blank"
                 done += f" {dropped} {kind} separator sheet{'s' if dropped != 1 else ''} removed."
         else:
-            done = "Only blank sheets came through." if pages else "No pages."
+            done = "Only blank sheets came through." if pages else "No pages came through."
         if problem:
             scan_status.update(error=(done + " " if good else "") + problem, message="")
         else:
             scan_status.update(message=done, error="")
     except Exception as exc:  # report, never leave the UI spinning
-        scan_status.update(error=f"Scan failed: {exc}", message="")
+        scan_status.update(error=f"The scan stopped because something went wrong: {exc}", message="")
     finally:
         scan_status["running"] = False
         shutil.rmtree(tmp, ignore_errors=True)
@@ -1386,9 +1421,9 @@ def save_token(value):
     reader, so reading the token for an upload never asks for permission, even after a rebuild.
     """
     if not re.fullmatch(r"[A-Za-z0-9]{20,200}", value):
-        raise ValueError("That does not look like a Paperless token (letters and digits only)")
+        raise ValueError("That doesn't look like a Paperless token. It should be one long run of letters and numbers.")
     if SERVER and env_secret("SCANSTATION_TOKEN"):
-        raise ValueError("The token is set by SCANSTATION_TOKEN in the compose file: change it there")
+        raise ValueError("The token is set in the compose file (SCANSTATION_TOKEN), so change it there.")
     if SERVER:
         DATA.mkdir(parents=True, exist_ok=True)
         tmp = DATA / ".paperless_token.tmp"
@@ -1406,7 +1441,7 @@ def save_token(value):
         out = _secret_tool("store", "--label=Paperless token (Scan Station)", *_secret_keys(),
                            input=value)
     if out.returncode != 0 or not token_saved():
-        raise RuntimeError(f"The {TOKEN_STORE} did not save the token"
+        raise RuntimeError(f"The token couldn't be saved in the {TOKEN_STORE}"
                            + (f": {out.stderr.strip()}" if out.stderr.strip() else ""))
 
 
@@ -1445,8 +1480,8 @@ def refused(exc):
 # What a token needs, as Paperless names the permissions in the ui_settings reply.
 NEED_UPLOAD = "add_document"
 NEED_TASKS = "view_paperlesstask"
-NO_TASKS = ("This Paperless token can't see its tasks (it needs the view permission for tasks), "
-            "so Scan Station can't confirm the document arrived")
+NO_TASKS = ("This token isn't allowed to see Paperless's tasks, so Scan Station can't tell when a "
+            "document has arrived. To fix that, give the user PaperlessTask: View in Paperless.")
 
 
 def paperless(method, path, timeout=120, **kwargs):
@@ -1454,15 +1489,42 @@ def paperless(method, path, timeout=120, **kwargs):
         raise RuntimeError("No Paperless address set. Add it in Settings.")
     url = CONFIG["paperless_url"].rstrip("/") + path
     headers = {"Authorization": f"Token {token()}", "Accept": "application/json"}
-    resp = requests.request(method, url, headers=headers, timeout=timeout, **kwargs)
+    where = CONFIG["paperless_url"]
+    try:
+        resp = requests.request(method, url, headers=headers, timeout=timeout, **kwargs)
+    except requests.exceptions.SSLError:
+        raise RuntimeError(f"There's a problem with the security certificate at {where}") from None
+    except requests.Timeout:
+        raise RuntimeError("Paperless took too long to answer" + (
+            ", so it may have the document already. Check Paperless before you upload it again"
+            if method == "POST" else "")) from None
+    except requests.RequestException:
+        raise RuntimeError(f"Scan Station can't reach Paperless at {where}. Check the address, and "
+                           "that Paperless is running") from None
     if resp.status_code >= 400:
+        # Paperless answers a bad token with 401, or 403 if it takes logins from a reverse proxy.
+        if resp.status_code == 403 and "invalid token" in (resp.text or "").lower():
+            resp.status_code = 401
         raise PaperlessError(paperless_error(resp), resp.status_code)
-    return resp.json()
+    try:
+        return resp.json()
+    except ValueError:
+        raise RuntimeError(f"Something answered at {where}, but it wasn't Paperless. Check the address, "
+                           "and that no other login page is in the way") from None
 
 
 def paperless_error(resp):
     """Paperless's refusal in words. Its web server answers some refusals with an HTML page."""
     text = resp.text or ""
+    if resp.status_code == 401:
+        return "Paperless refused the token. Copy it again from My Profile in Paperless"
+    if resp.status_code == 403:
+        return ("Paperless didn't allow that. The token's user is missing a permission: see "
+                "Paperless permissions in Scan Station's README")
+    try:  # Paperless's own words, without the JSON round them
+        text = str(resp.json()["detail"])
+    except (ValueError, KeyError, TypeError):
+        pass
     if "html" not in resp.headers.get("Content-Type", "") and not text.lstrip().startswith("<"):
         return f"Paperless replied {resp.status_code}: {text[:300]}"
     if resp.status_code == 400:
@@ -1524,9 +1586,19 @@ def copy_folder_ready():
         try:
             folder.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            raise RuntimeError(f"couldn't make the copy folder {folder} ({exc.strerror})") from exc
+            raise RuntimeError(f"Scan Station couldn't make the copy folder {folder} ({exc.strerror})") from exc
         if not os.access(folder, os.W_OK):
-            raise RuntimeError(f"can't write to the copy folder {folder}")
+            raise RuntimeError(f"Scan Station isn't allowed to save in the copy folder {folder}")
+
+
+def free_path(folder, safe):
+    """A dated name for a PDF that no other file in the folder has."""
+    stem = f"{time.strftime('%Y-%m-%d %H%M%S')} {safe}"
+    path, n = folder / f"{stem}.pdf", 1
+    while path.exists():
+        n += 1
+        path = folder / f"{stem} {n}.pdf"
+    return path
 
 
 def save_copy(pdf, safe):
@@ -1534,12 +1606,7 @@ def save_copy(pdf, safe):
     if not folder:
         return
     folder.mkdir(parents=True, exist_ok=True)
-    stem = f"{time.strftime('%Y-%m-%d %H%M%S')} {safe}"
-    path, n = folder / f"{stem}.pdf", 1
-    while path.exists():
-        n += 1
-        path = folder / f"{stem} {n}.pdf"
-    path.write_bytes(pdf)
+    free_path(folder, safe).write_bytes(pdf)
 
 
 def upload(doc):
@@ -1550,7 +1617,7 @@ def upload(doc):
     meta = doc["meta"]
     title = (meta.get("title") or "").strip()
     safe = pdf_name(meta)
-    pdf_path = OUTBOX / f"{time.strftime('%Y-%m-%d %H%M%S')} {safe}.pdf"
+    pdf_path = free_path(OUTBOX, safe)
     copy_folder_ready()  # before sending, so a copy problem stops the upload cleanly
     pdf_path.write_bytes(pdf)
 
@@ -1600,10 +1667,10 @@ def task_document(info):
 def task_reason(info):
     data = info.get("result_data")
     return info.get("result") or (data.get("error") if isinstance(data, dict) else None) \
-        or "no reason given"
+        or "it didn't say why"
 
 
-STALLED = "Paperless has not finished after 15 minutes"
+STALLED = "Paperless hasn't finished with it after 15 minutes"
 
 
 worker_running = threading.Event()
@@ -1628,7 +1695,8 @@ def worker():
                         save_state()
                 except Exception as exc:
                     with lock:
-                        doc.update(status="failed", message=f"Not sent: {exc}. The pages are still here.")
+                        doc.update(status="failed", message=f"Not uploaded. {str(exc).rstrip('.')}. "
+                                                            "The pages are still here.")
                         save_state()
                 continue
 
@@ -1638,14 +1706,19 @@ def worker():
                     worker_running.clear()  # under the lock, so a new send starts a new worker
                     return
             for doc in waiting:
+                before = dict(doc)
                 try:
                     info = task_info(doc["task_id"])
                 except Exception as exc:
                     with lock:
-                        doc["message"] = (f"{NO_TASKS}. The PDF is kept at {doc['pdf']}."
-                                          if refused(exc) else f"Could not check Paperless: {exc}")
+                        why = NO_TASKS if refused(exc) else f"{str(exc).rstrip('.')}."
+                        doc.update(unconfirmed=True, message=f"{why} The PDF is kept at {doc['pdf']}.")
+                        if doc != before:  # only when there's news, or every open page reloads
+                            save_state()
                     continue
                 with lock:
+                    if doc.pop("unconfirmed", None):
+                        doc["message"] = "Paperless is processing it"
                     # Older Paperless reports SUCCESS, newer success.
                     status = str(info.get("status") or "").upper()
                     if status == "SUCCESS":
@@ -1658,22 +1731,25 @@ def worker():
                     elif status in ("FAILURE", "REVOKED"):
                         forget_sent(doc["id"])  # not in Paperless, so nothing to warn about later
                         doc.update(status="rejected",
-                                   message=f"Paperless could not process it: {task_reason(info)}. "
+                                   message=f"Paperless couldn't add it: {str(task_reason(info)).rstrip('.')}. "
                                            f"The PDF is kept at {doc['pdf']}.")
                     elif time.time() - doc.get("uploaded_at", 0) > TASK_TIMEOUT:
                         # Keep checking: a slow Paperless is not a failed one.
-                        doc["message"] = f"{STALLED}. Still checking; its task list may say why."
-                    save_state()
+                        doc.update(unconfirmed=True, message=f"{STALLED}. Scan Station is still checking. "
+                                   f"Paperless's task list may say what's wrong. The PDF is kept at {doc['pdf']}.")
+                    if doc != before:
+                        save_state()
             time.sleep(3)
-    finally:
-        worker_running.clear()
+    except BaseException:
+        worker_running.clear()  # so the next upload starts a new one
+        raise
 
 
 def recheck_stalled():
     with lock:
         for doc in state["docs"]:
             if (doc["status"] == "rejected" and doc.get("task_id")
-                    and STALLED in (doc.get("message") or "")):
+                    and "after 15 minutes" in (doc.get("message") or "")):
                 doc.update(status="processing", message="Paperless is processing it")
 
 
@@ -1746,8 +1822,8 @@ def session_key():
     path = DATA / ".session_key"
     DATA.mkdir(parents=True, exist_ok=True)
     if not path.exists():
-        path.write_bytes(os.urandom(32))
-        path.chmod(0o600)
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            f.write(os.urandom(32))
     return path.read_bytes()
 
 
@@ -1844,9 +1920,25 @@ def service_worker():
     return resp
 
 
-@app.errorhandler(409)
-def conflict(err):
-    return jsonify({"error": err.description}), 409
+ERRORS = {
+    400: "Scan Station didn't understand that. Reload the page and try again.",
+    403: "Scan Station refused that. Open it at the address you logged in at, then try again.",
+    404: "That's no longer here. It may have been changed or removed in another window.",
+}
+
+
+@app.errorhandler(HTTPException)
+def in_words(err):
+    """The page shows "error", so each refusal says something useful. Ours come with a
+    description; the rest have Flask's, which means little to most people."""
+    code = err.code or 500
+    if code < 400:
+        return err  # a redirect
+    ours = err.description if err.description != type(err).description else None
+    text = ours or ERRORS.get(code) or "Something went wrong in Scan Station. Its log has the details."
+    if request.path.startswith("/api/"):
+        return jsonify({"error": text}), code
+    return text, code, {"Content-Type": "text/plain; charset=utf-8"}
 
 
 @app.errorhandler(413)
@@ -1937,12 +2029,12 @@ def scan_settings(body):
             "into": body.get("into") if body.get("into") in ("current", "new") else "new",
         }
     except (TypeError, ValueError):
-        return None, "Unknown scan setting"
+        return None, "Scan Station doesn't know one of those scan options. Reload the page and try again."
     if settings["split"] not in SPLITS:
-        return None, "Unknown split setting"
+        return None, "Scan Station doesn't know that way of splitting. Reload the page and try again."
     if (settings["source"] not in SOURCES or settings["mode"] not in MODES
             or settings["resolution"] not in RESOLUTIONS or settings["paper"] not in PAPER):
-        return None, "Unknown scan setting"
+        return None, "Scan Station doesn't know one of those scan options. Reload the page and try again."
     return settings, ""
 
 
@@ -1966,7 +2058,7 @@ def start_scan():
     if body.get("meta") and settings["into"] == "new":
         settings["meta"] = clean_meta(body["meta"])
     if settings["split"] == -2 and not ZBARIMG:
-        return jsonify({"error": "Splitting at barcode sheets needs zbar (zbarimg), which isn't installed"}), 400
+        return jsonify({"error": "Splitting at barcode sheets needs a program called zbar, which isn't installed"}), 400
     problem = begin_scan(settings)
     if problem:
         return jsonify({"error": problem}), 409
@@ -2071,7 +2163,7 @@ def watch_button():
         if down and not was_down:
             settings, problem = button_settings()
             if not problem and settings["split"] == -2 and not ZBARIMG:
-                problem = "the preset splits at barcode sheets, which needs zbar"
+                problem = "its preset splits at barcode sheets, which needs a program called zbar"
             problem = problem or begin_scan(settings, (device, detail))  # just read, so no lookup
             if problem:
                 scan_status.update(error=f"Scanner button: {problem}", message="")
@@ -2101,7 +2193,7 @@ def separate_items(page_id):
         img.load()
     items = find_items(img, page.get("resolution") or 300)
     if len(items) < 2:
-        return jsonify({"error": "Couldn't find separate items on this page. Scan them with the lid "
+        return jsonify({"error": "Scan Station couldn't find separate items on this page. Scan them with the lid "
                         "open or a dark sheet over them, with "
                         "at least 1 cm between them."}), 400
     made = []
@@ -2118,7 +2210,7 @@ def separate_items(page_id):
         if doc is None or doc["status"] not in ("draft", "failed"):
             for p in made:
                 shutil.rmtree(DRAFT / p["id"], ignore_errors=True)
-            return jsonify({"error": "That page has gone, or its document is being sent"}), 409
+            return jsonify({"error": "That page has been removed, or its document is being uploaded"}), 409
         doc["pages"].remove(still)
         shutil.rmtree(DRAFT / page_id, ignore_errors=True)
         at = state["docs"].index(doc) + 1
@@ -2226,7 +2318,7 @@ def add_photo():
             doc = replace_page(replace, page)
             if doc is None:
                 shutil.rmtree(DRAFT / page["id"], ignore_errors=True)
-                return jsonify({"error": "That page has gone, or its document is being sent"}), 409
+                return jsonify({"error": "That page has been removed, or its document is being uploaded"}), 409
             if not scan_status["running"]:
                 scan_status.update(error="", message=f"Page replaced with a photo in document {doc['number']}.")
             return ok()
@@ -2335,7 +2427,7 @@ def download_pdf(doc_id):
         pages = [dict(p) for p in doc["pages"] if not p["excluded"]]
         name = pdf_name(doc["meta"])
     if not pages or not all((DRAFT / p["id"]).exists() for p in pages):
-        return jsonify({"error": "This document has no pages to put in a PDF"}), 404
+        return jsonify({"error": "This document has no pages"}), 404
     try:
         pdf = build_pdf(pages)
     except FileNotFoundError:
@@ -2352,7 +2444,7 @@ def reorder(doc_id):
         editable(doc)
         by_id = {p["id"]: p for p in doc["pages"]}
         if sorted(ids) != sorted(by_id):
-            return jsonify({"error": "Page list changed, reload"}), 409
+            return jsonify({"error": "The pages were changed in another window. Try again."}), 409
         doc["pages"] = [by_id[i] for i in ids]
         return ok()
 
@@ -2362,7 +2454,7 @@ def discard(doc_id):
     with lock:
         doc = find_doc(doc_id)
         if doc["status"] in ("queued", "uploading"):
-            abort(409, "This document is being sent")
+            abort(409, "This document is being uploaded")
         if scanning_into(doc):
             abort(409, "Wait for the scan to finish")
         remove_page_files(doc)
@@ -2381,7 +2473,7 @@ def bulk_discard():
         if scan_status["running"]:  # leave the document being scanned into
             docs = [d for d in docs if not scanning_into(d)]
         if not docs:
-            return jsonify({"error": "Nothing selected can be discarded"}), 400
+            return jsonify({"error": "None of the selected documents can be discarded right now"}), 400
         for doc in docs:
             remove_page_files(doc)
             state["docs"].remove(doc)
@@ -2417,7 +2509,7 @@ def send_all():
         if scan_status["running"]:  # leave the document being scanned into
             drafts = [d for d in drafts if not scanning_into(d)]
         if not drafts:
-            return jsonify({"error": "Nothing ready to send"}), 400
+            return jsonify({"error": "There's nothing ready to upload"}), 400
         for doc in drafts:
             queue(doc)
         start_worker()
@@ -2427,7 +2519,7 @@ def send_all():
 def queue(doc):
     editable(doc)
     if not any(not p["excluded"] for p in doc["pages"]):
-        abort(409, "This document has no pages to send")
+        abort(409, "This document has no pages to upload")
     if scanning_into(doc):
         abort(409, "Wait for the scan to finish")
     doc.update(status="queued", message="Waiting to upload")
@@ -2436,8 +2528,8 @@ def queue(doc):
 
 
 def selected_drafts(ids):
-    docs = [find_doc(i) for i in ids]
-    return [d for d in docs if d["status"] in ("draft", "failed")]
+    """The ticked documents that can be changed; any removed in another window are left out."""
+    return [d for d in state["docs"] if d["id"] in ids and d["status"] in ("draft", "failed")]
 
 
 @app.post("/api/docs/bulk-meta")
@@ -2447,7 +2539,7 @@ def bulk_meta():
     with lock:
         docs = selected_drafts(body.get("ids") or [])
         if not docs:
-            return jsonify({"error": "No documents selected that can be changed"}), 400
+            return jsonify({"error": "None of the selected documents can be changed right now"}), 400
         for doc in docs:
             editable(doc)
             meta = doc["meta"]
@@ -2471,7 +2563,7 @@ def send_selected():
         if scan_status["running"]:
             docs = [d for d in docs if not scanning_into(d)]
         if not docs:
-            return jsonify({"error": "Nothing selected is ready to send"}), 400
+            return jsonify({"error": "None of the selected documents are ready to upload"}), 400
         for doc in docs:
             queue(doc)
         start_worker()
@@ -2687,7 +2779,7 @@ def set_settings():
     overrides = json.loads(user.read_text()) if user.exists() else {}
     for path, value in body.items():
         if path not in SETTINGS:
-            abort(400, f"Unknown setting {path}")
+            abort(400, f"Scan Station has no setting called {path}. If it was just updated, restart it.")
         kind, limits = SETTINGS[path]
         if path == "upload_only" and upload_only_env() is not None:
             continue  # set by the compose file
@@ -2697,15 +2789,15 @@ def set_settings():
                 # Set by whoever runs the container: a login must not be able to point the
                 # token at another server.
                 if value != os.environ["SCANSTATION_PAPERLESS_URL"].strip().rstrip("/"):
-                    return jsonify({"error": "The Paperless address is set by SCANSTATION_PAPERLESS_URL"}), 400
+                    return jsonify({"error": "The Paperless address is set in the compose file (SCANSTATION_PAPERLESS_URL), so change it there"}), 400
                 continue
             if not re.fullmatch(r"https?://[^\s/]+(/[^\s]*)?", value):
                 return jsonify({"error": "The Paperless address should start with https:// (or http://)"}), 400
             if SERVER and value != CONFIG["paperless_url"].rstrip("/"):
                 if env_secret("SCANSTATION_TOKEN"):
                     # The compose file's token must not be sent to an address someone typed here.
-                    return jsonify({"error": "The token is set in the compose file, so the address must "
-                                             "be too: set SCANSTATION_PAPERLESS_URL"}), 400
+                    return jsonify({"error": "The token is set in the compose file, so set the address "
+                                             "there too (SCANSTATION_PAPERLESS_URL)"}), 400
                 # A saved token goes no further than the address it was saved for.
                 forget_token = True
         elif kind == "linkurl":
@@ -2725,7 +2817,7 @@ def set_settings():
             if SERVER:
                 # The page sends back what it was shown, SCANSTATION_COPY_DIR's value: that's fine.
                 if value and value != os.environ.get("SCANSTATION_COPY_DIR", ""):
-                    return jsonify({"error": "In the container, the copy folder is set with SCANSTATION_COPY_DIR"}), 400
+                    return jsonify({"error": "The copy folder is set in the compose file (SCANSTATION_COPY_DIR), so change it there"}), 400
                 continue
             if value and not Path(value).expanduser().is_absolute():
                 return jsonify({"error": "The copy folder needs a full path, like /Users/you/Documents/Scans"}), 400
@@ -2738,7 +2830,7 @@ def set_settings():
         else:
             value = float(value)
             if not limits[0] <= value <= limits[1]:
-                return jsonify({"error": f"{path} must be between {limits[0]} and {limits[1]}"}), 400
+                return jsonify({"error": f"That's out of range: {path} goes from {limits[0]} to {limits[1]}"}), 400
             if path == "jpeg_quality":
                 value = int(value)
         # Store only what differs from the built-in setting.
@@ -2806,30 +2898,25 @@ def test_connection():
             return jsonify({"ok": True, "message": f"Connected to Paperless as {user}."})
         if NEED_UPLOAD not in perms:
             return jsonify({"ok": False, "message": f"Connected to Paperless as {user}, but this "
-                            "token can't add documents. Give the user the add permission for documents."})
+                            "token isn't allowed to upload. Give the user Document: Add in Paperless."})
         if NEED_TASKS not in perms:
-            return jsonify({"ok": True, "message": f"Connected to Paperless as {user}. {NO_TASKS}: "
-                            "uploads will work, but their PDFs stay in the outbox."})
+            return jsonify({"ok": True, "message": f"Connected to Paperless as {user}. Uploads will "
+                            f"work, but Scan Station will keep every PDF. {NO_TASKS}"})
         return jsonify({"ok": True, "message": f"Connected to Paperless as {user}."})
-    except requests.RequestException as exc:
-        return jsonify({"ok": False, "message": f"Could not reach Paperless: {exc.__class__.__name__}"})
     except RuntimeError as exc:
-        text = str(exc)
-        if isinstance(exc, PaperlessError) and exc.status == 401:
-            text = "Paperless refused the token. Check it in your Paperless profile."
-        return jsonify({"ok": False, "message": text})
+        return jsonify({"ok": False, "message": f"{str(exc).rstrip('.')}."})
 
 
 def limited_token_test():
     """The token works but can't read UI settings, so Paperless won't list its permissions.
     Nothing else names the user either, so just try the task list."""
-    message = ("Connected to Paperless, with limited permissions. Scan Station can't "
-               "check this token can add documents: upload a test page to be sure.")
+    message = ("Connected to Paperless. This token has limited permissions, so Scan Station can't "
+               "check that it's allowed to upload. Upload a test page to find out.")
     try:
         paperless("GET", "/api/tasks/?task_id=scan-station-test")
     except Exception as exc:
         if refused(exc):
-            message += f" {NO_TASKS}: PDFs will stay in the outbox."
+            message += f" {NO_TASKS}"
     return {"ok": True, "message": message}
 
 
@@ -2851,7 +2938,7 @@ def paperless_meta():
                 out[kind] = []
                 out["unavailable"].append(kind)
     except Exception as exc:
-        return jsonify({"error": str(exc)}), 502
+        return jsonify({"error": f"{str(exc).rstrip('.')}."}), 502
     return jsonify(out)
 
 
